@@ -840,6 +840,7 @@ class CloudflareDDNS {
     if (this.config.logs) {
       this.info("startup", "─".repeat(50));
       this.info("startup", `Starting Cloudflare DDNS service for ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""}`);
+      this.info("startup", `Config file: ${getEnvPath()}`);
       this.info("startup", `Targets: ${this.config.targets.join(", ")}`);
       this.info("startup", `Update interval: ${intervalMinutes} minutes`);
       this.info("startup", `Zone ID: ${this.config.zoneId || "Auto-discover"}`);
