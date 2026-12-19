@@ -2,12 +2,12 @@ import gip from "gip";
 import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, logPassesFilter, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, type CloudflareConfig, type LogLevel, type LogCategory } from "./config.ts";
+import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, type CloudflareConfig, type LogCategory } from "./config.ts";
 
 applyEarlyEnvArg();
 loadDotEnv();
 
-export { detectApiKeyType, getTargets, validateConfig, logPassesFilter, type CloudflareConfig, type LogLevel } from "./config.ts";
+export { detectApiKeyType, getTargets, validateConfig, type CloudflareConfig } from "./config.ts";
 
 interface TargetInfo {
   recordIdV4?: string;
@@ -107,7 +107,9 @@ class CloudflareDDNS {
   }
 
   private emitLog(level: "info" | "error" | "warn" | "debug", category: LogCategory, args: any[]): void {
-    if (!this.config.logs || !categoryEnabled(this.config.logCategories, category)) return;
+    // Per-sink category filtering happens in writeLog; here only the master
+    // switch (config.logs=false, used by `cdds check`) drops records entirely.
+    if (!this.config.logs) return;
     if (this.logSink) this.logSink(level, category, args);
     else if (level === "error") console.error(...args);
     else if (level === "warn") console.warn(...args);
@@ -967,14 +969,15 @@ export async function startDaemon() {
     }
   }
 
-  function writeLog(level: LogLevel, tag: string, args: any[], category?: string) {
-    // Category toggles (CDDS_LOG_CATEGORIES / wizard) drop the record on every sink.
-    if (category && !categoryEnabled(config.logCategories, category)) return;
-    // Each sink is filtered independently: the endpoint level may widen or narrow
-    // relative to the main level (e.g. main=ip_only, endpoint=error works).
-    const passesMain = logPassesFilter(level, tag, config.logLevel);
-    const passesEndpoint = !!config.logEndpoint && logPassesFilter(level, tag, config.logEndpointLevel ?? config.logLevel);
-    if (!passesMain && !passesEndpoint) return;
+  function writeLog(level: "info" | "error" | "warn" | "debug", tag: string, args: any[], category?: string) {
+    // Each sink has its own category toggles (falling back to the global
+    // CDDS_LOG_CATEGORIES). Records without a category (raw console.* calls)
+    // pass every sink.
+    const passesSink = (sinkCategories?: LogCategory[]) => !category || categoryEnabled(sinkCategories ?? config.logCategories, category);
+    const passesConsole = passesSink(config.logConsoleCategories);
+    const passesFile = passesSink(config.logFileCategories);
+    const passesEndpoint = !!config.logEndpoint && passesSink(config.logEndpointCategories);
+    if (!passesConsole && !passesFile && !passesEndpoint) return;
 
     const ts = formatTimestamp();
     const rawMsg = args.map(formatArg).join(" ");
@@ -998,14 +1001,14 @@ export async function startDaemon() {
       fileOut = `[${ts}] [${level.toUpperCase()}] [${tag}] ${cleanMsg}`;
     }
 
-    if (passesMain && config.logConsole !== false) {
+    if (passesConsole && config.logConsole !== false) {
       if (level === "error") origError(consoleOut);
       else if (level === "warn") origWarn(consoleOut);
       else if (level === "debug") origDebug(consoleOut);
       else origLog(consoleOut);
     }
 
-    if (passesMain && config.logFile) {
+    if (passesFile && config.logFile) {
       lineBuffer.push(fileOut);
       linesSinceRewrite++;
       const lineToAppend = fileOut;

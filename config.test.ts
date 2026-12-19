@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, resolveWizardLogLevel } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -57,7 +57,7 @@ describe("buildConfig", () => {
     expect(cfg.targets).toEqual(["home.example.com", "api.example.com"]);
     expect(cfg.ipType).toBe("both");
     expect(cfg.proxied).toBe(true);
-    expect(cfg.logLevel).toBe("debug");
+    expect(cfg.logCategories).toBeUndefined(); // legacy DEBUG level imposes no category restriction
     expect(() => validateConfig(cfg)).not.toThrow();
   });
   test("honors CDDS_API_KEY_TYPE from env", () => {
@@ -74,7 +74,6 @@ describe("validateConfig numeric and enum guards", () => {
     ["interval below 1", { CDDS_CHECK_INTERVAL: "0" }, "Check interval"],
     ["NaN log max lines", { CDDS_LOG_MAX_LINES: "many" }, "CDDS_LOG_MAX_LINES"],
     ["invalid log format", { CDDS_LOG_FORMAT: "yaml" }, "Log format"],
-    ["invalid log level", { CDDS_LOG_LEVEL: "verbose" }, "Log level"],
     ["invalid endpoint URL scheme", { CDDS_LOG_ENDPOINT: "ftp://example.com/logs" }, "log endpoint"],
   ];
   for (const [name, patch, needle] of cases) {
@@ -88,20 +87,35 @@ describe("validateConfig numeric and enum guards", () => {
   });
 });
 
-describe("logPassesFilter (per-sink filtering)", () => {
-  test("endpoint level can widen relative to the main level", () => {
-    // main=ip_only would drop this error, an endpoint filtered at=error must still get it
-    expect(logPassesFilter("error", "SYSTEM", "ip_only")).toBe(false);
-    expect(logPassesFilter("error", "SYSTEM", "error")).toBe(true);
+describe("per-sink log categories and legacy levels", () => {
+  test("parses per-sink category lists", () => {
+    const cfg = buildConfig({ ...validEnv, CDDS_LOG_CONSOLE_CATEGORIES: "ip_change", CDDS_LOG_FILE_CATEGORIES: "", CDDS_LOG_ENDPOINT_CATEGORIES: "errors,startup" });
+    expect(cfg.logConsoleCategories).toEqual(["ip_change"]);
+    expect(cfg.logFileCategories).toEqual([]);
+    expect(cfg.logEndpointCategories).toEqual(["errors", "startup"]);
+    expect(() => validateConfig(cfg)).not.toThrow();
   });
-  test("ip_only only passes IP_CHANGE records", () => {
-    expect(logPassesFilter("info", "IP_CHANGE", "ip_only")).toBe(true);
-    expect(logPassesFilter("info", "SYSTEM", "ip_only")).toBe(false);
+  test("legacy ip_only maps to the ip_change category (global and endpoint)", () => {
+    const cfg = buildConfig({ ...validEnv, CDDS_LOG_LEVEL: "ip_only", CDDS_LOG_ENDPOINT_LEVEL: "ip_only" });
+    expect(cfg.logCategories).toEqual(["ip_change"]);
+    expect(cfg.logEndpointCategories).toEqual(["ip_change"]);
   });
-  test("level ordering and unset filter", () => {
-    expect(logPassesFilter("error", "SYSTEM", "warn")).toBe(true);
-    expect(logPassesFilter("info", "SYSTEM", "error")).toBe(false);
-    expect(logPassesFilter("debug", "SYSTEM", undefined)).toBe(true);
+  test("explicit categories win over legacy levels", () => {
+    const cfg = buildConfig({ ...validEnv, CDDS_LOG_LEVEL: "ip_only", CDDS_LOG_CATEGORIES: "startup", CDDS_LOG_ENDPOINT_LEVEL: "error", CDDS_LOG_ENDPOINT_CATEGORIES: "ip_change" });
+    expect(cfg.logCategories).toEqual(["startup"]);
+    expect(cfg.logEndpointCategories).toEqual(["ip_change"]);
+  });
+  test("validation rejects unknown per-sink categories and invalid legacy levels", () => {
+    expect(() => validateConfig(buildConfig({ ...validEnv, CDDS_LOG_FILE_CATEGORIES: "bogus_cat" }))).toThrow("Unknown log categories");
+    expect(() => buildConfig({ ...validEnv, CDDS_LOG_LEVEL: "verbose" })).toThrow("Log level must be one of");
+    expect(() => buildConfig({ ...validEnv, CDDS_LOG_ENDPOINT_LEVEL: "verbose" })).toThrow("Endpoint log level must be one of");
+  });
+  test("legacyLogLevelToCategories mapping", () => {
+    expect(legacyLogLevelToCategories("ip_only")).toEqual(["ip_change"]);
+    expect(legacyLogLevelToCategories("error")).toEqual(["errors"]);
+    expect(legacyLogLevelToCategories("warn")).toEqual(["errors"]);
+    expect(legacyLogLevelToCategories("info")).toBeUndefined();
+    expect(legacyLogLevelToCategories(undefined)).toBeUndefined();
   });
 });
 
@@ -171,17 +185,6 @@ describe("log categories", () => {
     expect(LOG_CATEGORIES).toContain("verification");
     const bad = buildConfig({ ...validEnv, CDDS_LOG_CATEGORIES: "bogus_cat" });
     expect(() => validateConfig(bad)).toThrow("Unknown log categories");
-  });
-});
-
-describe("resolveWizardLogLevel (ip_only preset)", () => {
-  test("'IP changes only' preset seeds the ip_change category at info level", () => {
-    expect(resolveWizardLogLevel("ip_only")).toEqual({ level: "info", categories: ["ip_change"] });
-  });
-  test("regular levels pass through without touching categories", () => {
-    for (const level of ["debug", "info", "warn", "error"] as const) {
-      expect(resolveWizardLogLevel(level)).toEqual({ level });
-    }
   });
 });
 

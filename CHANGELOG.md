@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Logging model — per-output categories, no log levels**: The log-level concept is gone from the wizard and the daemon. A single **Enable logging** switch gates all output; when it is on, each enabled sink (console, file, endpoint) gets its own ON/OFF category toggle list in the wizard (with **Done** at the top, defaulting to all categories on), respected independently by the daemon via `CDDS_LOG_CONSOLE_CATEGORIES`, `CDDS_LOG_FILE_CATEGORIES` and `CDDS_LOG_ENDPOINT_CATEGORIES` (unset = inherit the global `CDDS_LOG_CATEGORIES`). Legacy `CDDS_LOG_LEVEL` / `CDDS_LOG_ENDPOINT_LEVEL` values in hand-written configs are folded into category defaults on read (`ip_only` → only `ip_change`, `warn`/`error` → only `errors`) and are removed the next time the config is saved through the wizard.
+
+---
+
 ## [1.20.0] - 2026-12-19
 
 ### Added

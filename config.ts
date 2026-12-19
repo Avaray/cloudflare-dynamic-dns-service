@@ -1,8 +1,6 @@
 import { readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 
-export type LogLevel = "debug" | "info" | "warn" | "error" | "ip_only";
-
 /** Toggleable log categories (each log record belongs to exactly one). */
 export const LOG_CATEGORIES = ["startup", "ip_lookup", "ip_change", "zone_discovery", "dns_records", "dns_updates", "duplicates", "verification", "errors"] as const;
 export type LogCategory = (typeof LOG_CATEGORIES)[number];
@@ -32,14 +30,16 @@ export interface CloudflareConfig {
   logConsole: boolean;
   logFile: boolean | string;
   logEndpoint?: string | false;
-  logEndpointLevel?: LogLevel;
   discordUsername?: string;
   discordMessageFormat?: string;
   logFormat: "text" | "json";
-  logLevel: LogLevel;
   logMaxLines: number;
-  /** Enabled log categories; undefined = all enabled (default). */
+  /** Default enabled log categories for sinks without their own list; undefined = all enabled. */
   logCategories?: LogCategory[];
+  /** Per-sink enabled log categories; undefined = inherit logCategories. */
+  logConsoleCategories?: LogCategory[];
+  logFileCategories?: LogCategory[];
+  logEndpointCategories?: LogCategory[];
   proxied?: boolean;
   healthcheckUrl?: string;
   allowMultipleInstances?: boolean;
@@ -49,29 +49,17 @@ export interface CloudflareConfig {
   zoneId: string;
 }
 
-const LOG_LEVELS: LogLevel[] = ["debug", "info", "warn", "error", "ip_only"];
-const LOG_LEVEL_ORDER: Record<Exclude<LogLevel, "ip_only">, number> = { debug: 0, info: 1, warn: 2, error: 3 };
-
-/** Does a log record with `level`/`tag` pass a sink filter of `filterLevel`? */
-export function logPassesFilter(level: string, tag: string, filterLevel?: string): boolean {
-  if (!filterLevel) return true;
-  if (filterLevel === "ip_only") return tag === "IP_CHANGE";
-  const lvl = level in LOG_LEVEL_ORDER ? (level as Exclude<LogLevel, "ip_only">) : "info";
-  if (!(filterLevel in LOG_LEVEL_ORDER)) return true;
-  return LOG_LEVEL_ORDER[lvl] >= LOG_LEVEL_ORDER[filterLevel as Exclude<LogLevel, "ip_only">];
-}
+const LEGACY_LOG_LEVELS = ["debug", "info", "warn", "error", "ip_only"];
 
 /**
- * Map a wizard log-level choice to stored settings. The "IP changes only"
- * preset (`ip_only`) is stored as level `info` plus only the `ip_change`
- * category enabled, so the level and category steps stay consistent and the
- * next step can refine the preset. Regular levels leave categories untouched.
- * The endpoint level still uses `ip_only` directly (per-sink, cannot be
- * expressed with the global categories).
+ * Map a legacy CDDS_LOG_LEVEL / CDDS_LOG_ENDPOINT_LEVEL value to the closest
+ * category list (undefined = no restriction). `ip_only` maps exactly;
+ * `warn`/`error` approximate to the `errors` category.
  */
-export function resolveWizardLogLevel(choice: string): { level: LogLevel; categories?: LogCategory[] } {
-  if (choice === "ip_only") return { level: "info", categories: ["ip_change"] };
-  return { level: choice as LogLevel };
+export function legacyLogLevelToCategories(level?: string): LogCategory[] | undefined {
+  if (level === "ip_only") return ["ip_change"];
+  if (level === "warn" || level === "error") return ["errors"];
+  return undefined;
 }
 
 const pad2 = (n: number) => n.toString().padStart(2, "0");
@@ -274,7 +262,16 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logEndpoint = env.CDDS_LOG_ENDPOINT.trim();
   }
 
-  const logLevelRaw = (env.CDDS_LOG_LEVEL ?? (env.CDDS_LOGS === "false" ? "error" : "info")).toLowerCase();
+  // Legacy log levels are no longer a setting of their own; they only seed
+  // category defaults for configs written before per-sink categories existed.
+  const legacyLevel = (env.CDDS_LOG_LEVEL ?? (env.CDDS_LOGS === "false" ? "error" : "info")).toLowerCase();
+  if (!LEGACY_LOG_LEVELS.includes(legacyLevel)) {
+    throw new Error("Log level must be one of: debug, info, warn, error, ip_only");
+  }
+  const legacyEndpointLevel = env.CDDS_LOG_ENDPOINT_LEVEL?.toLowerCase();
+  if (legacyEndpointLevel && !LEGACY_LOG_LEVELS.includes(legacyEndpointLevel)) {
+    throw new Error("Endpoint log level must be one of: debug, info, warn, error, ip_only");
+  }
   const ipTypeRaw = (env.CDDS_IP_TYPE ?? "ipv4").toLowerCase();
 
   return {
@@ -288,13 +285,14 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logConsole: env.CDDS_LOG_CONSOLE !== "false",
     logFile,
     logEndpoint,
-    logEndpointLevel: env.CDDS_LOG_ENDPOINT_LEVEL ? (env.CDDS_LOG_ENDPOINT_LEVEL.toLowerCase() as LogLevel) : undefined,
     discordUsername: env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS",
     discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT ?? "**[{level}]** {message}",
     logFormat: (env.CDDS_LOG_FORMAT ?? "text").toLowerCase() as "text" | "json",
-    logLevel: logLevelRaw as LogLevel,
     logMaxLines: parseNumberOrNaN(env.CDDS_LOG_MAX_LINES, "1000"),
-    logCategories: parseLogCategories(env.CDDS_LOG_CATEGORIES),
+    logCategories: parseLogCategories(env.CDDS_LOG_CATEGORIES) ?? legacyLogLevelToCategories(legacyLevel),
+    logConsoleCategories: parseLogCategories(env.CDDS_LOG_CONSOLE_CATEGORIES),
+    logFileCategories: parseLogCategories(env.CDDS_LOG_FILE_CATEGORIES),
+    logEndpointCategories: parseLogCategories(env.CDDS_LOG_ENDPOINT_CATEGORIES) ?? legacyLogLevelToCategories(legacyEndpointLevel),
     proxied: env.CDDS_PROXIED?.toLowerCase() === "true",
     healthcheckUrl: env.CDDS_HEALTHCHECK_URL?.trim() ? env.CDDS_HEALTHCHECK_URL.trim() : undefined,
     allowMultipleInstances: ["true", "1", "yes"].includes((env.CDDS_ALLOW_MULTIPLE_INSTANCES ?? "").toLowerCase()),
@@ -338,22 +336,18 @@ export function validateConfig(config: CloudflareConfig): void {
   if (config.ipType && !["ipv4", "ipv6", "both"].includes(config.ipType)) {
     throw new Error("IP Type must be one of: 'ipv4', 'ipv6', 'both'");
   }
-  if (config.logLevel && !LOG_LEVELS.includes(config.logLevel)) {
-    throw new Error("Log level must be one of: debug, info, warn, error, ip_only");
-  }
-  if (config.logEndpointLevel && !LOG_LEVELS.includes(config.logEndpointLevel)) {
-    throw new Error("Endpoint log level must be one of: debug, info, warn, error, ip_only");
-  }
   if (!["text", "json"].includes(config.logFormat)) {
     throw new Error(`Log format must be one of: text, json (got: ${config.logFormat})`);
   }
   if (!Number.isFinite(config.logMaxLines) || config.logMaxLines < 1) {
     throw new Error("CDDS_LOG_MAX_LINES must be a positive number");
   }
-  if (config.logCategories) {
-    const unknown = config.logCategories.filter((c) => !(LOG_CATEGORIES as readonly string[]).includes(c));
-    if (unknown.length > 0) {
-      throw new Error(`Unknown log categories: ${unknown.join(", ")} (valid: ${LOG_CATEGORIES.join(", ")})`);
+  for (const cats of [config.logCategories, config.logConsoleCategories, config.logFileCategories, config.logEndpointCategories]) {
+    if (cats) {
+      const unknown = cats.filter((c) => !(LOG_CATEGORIES as readonly string[]).includes(c));
+      if (unknown.length > 0) {
+        throw new Error(`Unknown log categories: ${unknown.join(", ")} (valid: ${LOG_CATEGORIES.join(", ")})`);
+      }
     }
   }
   if (config.logEndpoint) {

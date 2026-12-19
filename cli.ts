@@ -13,7 +13,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, resolveWizardLogLevel, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -626,13 +626,18 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	let ttl = existingVars['CDDS_TTL'] || initialConfig?.ttl?.toString() || '60';
 	let interval = existingVars['CDDS_CHECK_INTERVAL'] || initialConfig?.checkIntervalMinutes?.toString() || '5';
 	let ipType = existingVars['CDDS_IP_TYPE'] || initialConfig?.ipType || 'ipv4';
-	let logs = existingVars['CDDS_LOG_LEVEL'] || initialConfig?.logLevel || 'info';
-	let logCategoriesEnabled = new Set<string>(parseLogCategories(existingVars['CDDS_LOG_CATEGORIES']) ?? [...LOG_CATEGORIES]);
 	let proxied = existingVars['CDDS_PROXIED'] || (initialConfig?.proxied ? 'true' : 'false');
 	let logConsole = existingVars['CDDS_LOG_CONSOLE'] || (initialConfig?.logConsole === false ? 'false' : 'true');
 	let logFile = existingVars['CDDS_LOG_FILE'] || 'false';
 	let logEndpoint = existingVars['CDDS_LOG_ENDPOINT'] || initialConfig?.logEndpoint || 'false';
-	let logEndpointLevel = existingVars['CDDS_LOG_ENDPOINT_LEVEL'] || initialConfig?.logEndpointLevel || 'ip_only';
+	// Each sink has its own category toggles. The global list (with legacy
+	// CDDS_LOG_LEVEL folded in by buildConfig) is the default for sinks
+	// without their own list; everything defaults to all enabled.
+	const globalCategories = parseLogCategories(existingVars['CDDS_LOG_CATEGORIES']) ?? initialConfig?.logCategories;
+	const sinkCategorySet = (varName: string, configured?: readonly string[]): Set<string> => new Set<string>(parseLogCategories(existingVars[varName]) ?? configured ?? globalCategories ?? [...LOG_CATEGORIES]);
+	let consoleCategoriesEnabled = sinkCategorySet('CDDS_LOG_CONSOLE_CATEGORIES', initialConfig?.logConsoleCategories);
+	let fileCategoriesEnabled = sinkCategorySet('CDDS_LOG_FILE_CATEGORIES', initialConfig?.logFileCategories);
+	let endpointCategoriesEnabled = sinkCategorySet('CDDS_LOG_ENDPOINT_CATEGORIES', initialConfig?.logEndpointCategories);
 	let discordUsername = existingVars['CDDS_DISCORD_USERNAME'] || initialConfig?.discordUsername || 'Cloudflare DDNS';
 	let discordMessageFormat = existingVars['CDDS_DISCORD_MESSAGE_FORMAT'] || initialConfig?.discordMessageFormat || '**[{level}]** {message}';
 
@@ -647,7 +652,34 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		onSkip?: () => void;
 	};
 
-	let masterLogs = logs !== 'error' || logFile !== 'false' ? 'true' : 'false';
+	// Master logging switch state: on when any sink is enabled in the
+	// existing config (fresh configs default the console sink on).
+	let masterLogs = logConsole === 'true' || logFile !== 'false' || logEndpoint !== 'false' ? 'true' : 'false';
+
+	const CATEGORY_LABELS: Record<string, string> = { startup: 'Startup & schedule', ip_lookup: 'IP lookup', ip_change: 'IP address changes', zone_discovery: 'Zone discovery', dns_records: 'DNS records listing', dns_updates: 'DNS updates', duplicates: 'Duplicate cleanup', verification: 'Propagation verification', errors: 'Errors' };
+
+	// Toggle list for one sink's categories. "Done" stays first (above the
+	// toggles) so finishing the list is always one Enter from the top.
+	const promptCategoryToggles = async (title: string, current: Set<string>): Promise<Set<string>> => {
+		const initial = new Set(current);
+		let enabled = new Set(current);
+		let cursor = 0;
+		for (;;) {
+			const options: Array<{ label: string; value: string }> = [{ label: 'Done', value: '__done' }, ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c }))];
+			const choice = await selectPrompt(`${title}: toggle categories ON/OFF, then Done`, options, cursor, true, () => {
+				// Ctrl+R: restore the toggle set from when this step was entered.
+				enabled = new Set(initial);
+				LOG_CATEGORIES.forEach((c, i) => {
+					options[i + 1].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
+				});
+			});
+			if (choice === '__done') break;
+			if (enabled.has(choice)) enabled.delete(choice);
+			else enabled.add(choice);
+			cursor = LOG_CATEGORIES.indexOf(choice as (typeof LOG_CATEGORIES)[number]) + 1;
+		}
+		return enabled;
+	};
 
 	const steps: WizardStep[] = [
 		{
@@ -733,59 +765,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 						{ label: 'Yes', value: 'true' },
 						{ label: 'No', value: 'false' },
 					],
-					logs === 'error' && logFile === 'false' ? 1 : 0,
+					masterLogs === 'true' ? 0 : 1,
 					true,
 				);
-			},
-		},
-		{
-			condition: () => masterLogs === 'true',
-			action: async () => {
-				const choice = (await selectPrompt(
-					'Log level:',
-					[
-						{ label: 'Info (recommended)', value: 'info' },
-						{ label: 'Debug (verbose)', value: 'debug' },
-						{ label: 'Warn (warnings and errors only)', value: 'warn' },
-						{ label: 'Error (errors only)', value: 'error' },
-						{ label: 'IP changes only (preset: only the "IP address changes" category)', value: 'ip_only' },
-					],
-					['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) >= 0 ? ['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) : 0,
-					true,
-				)) as string;
-				// "IP changes only" is a preset: stored as level info + only the ip_change category (see resolveWizardLogLevel).
-				const resolved = resolveWizardLogLevel(choice);
-				logs = resolved.level;
-				if (resolved.categories) logCategoriesEnabled = new Set(resolved.categories);
-			},
-			onSkip: () => {
-				logs = 'error';
-				logConsole = 'false';
-				logFile = 'false';
-				logEndpoint = 'false';
-			},
-		},
-		{
-			condition: () => masterLogs === 'true',
-			action: async () => {
-				const labels: Record<string, string> = { startup: 'Startup & schedule', ip_lookup: 'IP lookup', ip_change: 'IP address changes', zone_discovery: 'Zone discovery', dns_records: 'DNS records listing', dns_updates: 'DNS updates', duplicates: 'Duplicate cleanup', verification: 'Propagation verification', errors: 'Errors' };
-				const initialCategories = new Set(logCategoriesEnabled);
-				let cursor = 0;
-				for (;;) {
-					const options: Array<{ label: string; value: string }> = LOG_CATEGORIES.map((c) => ({ label: `${labels[c]} [${logCategoriesEnabled.has(c) ? 'ON' : 'OFF'}]`, value: c }));
-					options.push({ label: 'Done', value: '__done' });
-					const choice = await selectPrompt('Log categories (select a category to toggle ON/OFF):', options, cursor, true, () => {
-						// Ctrl+R: restore the initial toggle set and refresh labels in place.
-						logCategoriesEnabled = new Set(initialCategories);
-						LOG_CATEGORIES.forEach((c, i) => {
-							options[i].label = `${labels[c]} [${logCategoriesEnabled.has(c) ? 'ON' : 'OFF'}]`;
-						});
-					});
-					if (choice === '__done') break;
-					if (logCategoriesEnabled.has(choice)) logCategoriesEnabled.delete(choice);
-					else logCategoriesEnabled.add(choice);
-					cursor = Math.max(0, LOG_CATEGORIES.indexOf(choice as (typeof LOG_CATEGORIES)[number]));
-				}
 			},
 		},
 		{
@@ -800,6 +782,18 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					logConsole === 'true' ? 0 : 1,
 					true,
 				);
+			},
+			onSkip: () => {
+				// Master switch off: nothing logs anywhere downstream.
+				logConsole = 'false';
+				logFile = 'false';
+				logEndpoint = 'false';
+			},
+		},
+		{
+			condition: () => masterLogs === 'true' && logConsole === 'true',
+			action: async () => {
+				consoleCategoriesEnabled = await promptCategoryToggles('Console log categories', consoleCategoriesEnabled);
 			},
 		},
 		{
@@ -817,6 +811,12 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			},
 		},
 		{
+			condition: () => masterLogs === 'true' && logFile !== 'false',
+			action: async () => {
+				fileCategoriesEnabled = await promptCategoryToggles('File log categories', fileCategoriesEnabled);
+			},
+		},
+		{
 			condition: () => masterLogs === 'true',
 			action: async () => {
 				logEndpoint = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', logEndpoint === 'false' ? '' : logEndpoint, true, true);
@@ -826,19 +826,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		{
 			condition: () => masterLogs === 'true' && logEndpoint !== 'false',
 			action: async () => {
-				logEndpointLevel = (await selectPrompt(
-					'Log level for the endpoint (can differ from main log level):',
-					[
-						{ label: 'Same as main log level', value: '' },
-						{ label: 'Info', value: 'info' },
-						{ label: 'Debug (verbose)', value: 'debug' },
-						{ label: 'Warn (warnings and errors only)', value: 'warn' },
-						{ label: 'Error (errors only)', value: 'error' },
-						{ label: 'IP changes only', value: 'ip_only' },
-					],
-					['', 'info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logEndpointLevel) >= 0 ? ['', 'info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logEndpointLevel) : 0,
-					true,
-				)) as string;
+				endpointCategoriesEnabled = await promptCategoryToggles('Endpoint log categories', endpointCategoriesEnabled);
 			},
 		},
 		{
@@ -953,18 +941,34 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	existingVars['CDDS_CHECK_INTERVAL'] = interval;
 	existingVars['CDDS_IP_TYPE'] = ipType;
 	existingVars['CDDS_PROXIED'] = proxied;
-	existingVars['CDDS_LOG_LEVEL'] = logs;
-	{
-		const enabledCats = LOG_CATEGORIES.filter((c) => logCategoriesEnabled.has(c));
-		if (enabledCats.length === LOG_CATEGORIES.length) delete existingVars['CDDS_LOG_CATEGORIES'];
-		else existingVars['CDDS_LOG_CATEGORIES'] = enabledCats.join(',');
-	}
 	existingVars['CDDS_LOG_CONSOLE'] = logConsole;
 	existingVars['CDDS_LOG_FILE'] = logFile;
+	// Log level is gone: per-sink category lists replace it (legacy level
+	// values in hand-written files are folded into category defaults by
+	// buildConfig on read).
+	delete existingVars['CDDS_LOG_LEVEL'];
+	delete existingVars['CDDS_LOG_ENDPOINT_LEVEL'];
+	{
+		const writeSinkCategories = (varName: string, enabled: Set<string>, sinkOn: boolean) => {
+			if (!sinkOn) {
+				delete existingVars[varName];
+				return;
+			}
+			// Compare against the global list as persisted in the file (not the
+			// in-memory legacy-mapped one), otherwise a migrated restriction
+			// would be dropped instead of written to the sink variable.
+			const persistedGlobal = parseLogCategories(existingVars['CDDS_LOG_CATEGORIES']);
+			const globalList = LOG_CATEGORIES.filter((c) => (persistedGlobal ?? [...LOG_CATEGORIES]).includes(c));
+			const chosen = LOG_CATEGORIES.filter((c) => enabled.has(c));
+			if (chosen.join(',') === globalList.join(',')) delete existingVars[varName];
+			else existingVars[varName] = chosen.join(',');
+		};
+		writeSinkCategories('CDDS_LOG_CONSOLE_CATEGORIES', consoleCategoriesEnabled, logConsole === 'true');
+		writeSinkCategories('CDDS_LOG_FILE_CATEGORIES', fileCategoriesEnabled, logFile !== 'false');
+		writeSinkCategories('CDDS_LOG_ENDPOINT_CATEGORIES', endpointCategoriesEnabled, logEndpoint !== 'false');
+	}
 	if (logEndpoint !== 'false') {
 		existingVars['CDDS_LOG_ENDPOINT'] = logEndpoint;
-		if (logEndpointLevel) existingVars['CDDS_LOG_ENDPOINT_LEVEL'] = logEndpointLevel;
-		else delete existingVars['CDDS_LOG_ENDPOINT_LEVEL'];
 		if (logEndpoint.includes('discord.com/api/webhooks')) {
 			existingVars['CDDS_DISCORD_USERNAME'] = discordUsername;
 			existingVars['CDDS_DISCORD_MESSAGE_FORMAT'] = discordMessageFormat;
@@ -974,7 +978,6 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		}
 	} else {
 		delete existingVars['CDDS_LOG_ENDPOINT'];
-		delete existingVars['CDDS_LOG_ENDPOINT_LEVEL'];
 		delete existingVars['CDDS_DISCORD_USERNAME'];
 		delete existingVars['CDDS_DISCORD_MESSAGE_FORMAT'];
 	}
