@@ -1,6 +1,6 @@
 import { test, expect, describe, afterEach, beforeEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { detectRuntime, isNewer, actionRequiresConfig, pidLooksLikeCdds, getScriptPath, FALLBACK_VERSION, maskSecretValue, isSecretConfigKey, parseConfigSetPairs, systemdEscapePath } from './cli';
+import { detectRuntime, isNewer, actionRequiresConfig, pidLooksLikeCdds, getScriptPath, FALLBACK_VERSION, maskSecretValue, isSecretConfigKey, parseConfigSetPairs, systemdEscapePath, buildSystemdUnitContent } from './cli';
 
 describe('detectRuntime', () => {
 	let originalBun: string | undefined;
@@ -194,6 +194,22 @@ describe('misc regressions', () => {
 	test('systemdEscapePath escapes spaces and % for bare-path settings', () => {
 		expect(systemdEscapePath('/home/dav/My Dir/cdds')).toBe('/home/dav/My\\x20Dir/cdds');
 		expect(systemdEscapePath('/home/dav/100%dir')).toBe('/home/dav/100%%dir');
+	});
+
+	test('buildSystemdUnitContent writes bare escaped paths (no quoted WorkingDirectory)', () => {
+		const unit = buildSystemdUnitContent({
+			serviceName: 'cloudflare-dynamic-dns-service',
+			projectPath: '/home/dav/My Dir',
+			execStart: '"bun" "/x/cli.js" "start" "--env" "/home/dav/My Dir/.env"',
+			envPath: '/home/dav/My Dir/.env',
+			pathEnv: '/usr/bin:/bin',
+			writeDirs: ['/home/dav/My Dir'],
+		});
+		expect(unit).toContain('WorkingDirectory=/home/dav/My\\x20Dir\n');
+		expect(unit).toContain('ReadWritePaths=/home/dav/My\\x20Dir\n');
+		expect(unit).not.toContain('WorkingDirectory="');
+		expect(unit).not.toContain('StandardOutput=syslog');
+		expect(unit).toContain('ExecStart="bun" "/x/cli.js" "start" "--env" "/home/dav/My Dir/.env"\n');
 	});
 
 	test('FALLBACK_VERSION matches package.json (bump both together)', () => {
