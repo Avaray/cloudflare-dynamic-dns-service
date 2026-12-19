@@ -13,7 +13,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, resolveWizardLogLevel, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -544,7 +544,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	let ttl = existingVars['CDDS_TTL'] || initialConfig?.ttl?.toString() || '60';
 	let interval = existingVars['CDDS_CHECK_INTERVAL'] || initialConfig?.checkIntervalMinutes?.toString() || '5';
 	let ipType = existingVars['CDDS_IP_TYPE'] || initialConfig?.ipType || 'ipv4';
-	let logs = existingVars['CDDS_LOG_LEVEL'] || (initialConfig?.logLevel !== 'error' ? 'info' : 'error');
+	let logs = existingVars['CDDS_LOG_LEVEL'] || initialConfig?.logLevel || 'info';
 	let logCategoriesEnabled = new Set<string>(parseLogCategories(existingVars['CDDS_LOG_CATEGORIES']) ?? [...LOG_CATEGORIES]);
 	let proxied = existingVars['CDDS_PROXIED'] || (initialConfig?.proxied ? 'true' : 'false');
 	let logConsole = existingVars['CDDS_LOG_CONSOLE'] || (initialConfig?.logConsole === false ? 'false' : 'true');
@@ -659,18 +659,22 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		{
 			condition: () => masterLogs === 'true',
 			action: async () => {
-				logs = (await selectPrompt(
+				const choice = (await selectPrompt(
 					'Log level:',
 					[
 						{ label: 'Info (recommended)', value: 'info' },
 						{ label: 'Debug (verbose)', value: 'debug' },
 						{ label: 'Warn (warnings and errors only)', value: 'warn' },
 						{ label: 'Error (errors only)', value: 'error' },
-						{ label: 'IP changes only', value: 'ip_only' },
+						{ label: 'IP changes only (preset: only the "IP address changes" category)', value: 'ip_only' },
 					],
 					['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) >= 0 ? ['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) : 0,
 					true,
 				)) as string;
+				// "IP changes only" is a preset: stored as level info + only the ip_change category (see resolveWizardLogLevel).
+				const resolved = resolveWizardLogLevel(choice);
+				logs = resolved.level;
+				if (resolved.categories) logCategoriesEnabled = new Set(resolved.categories);
 			},
 			onSkip: () => {
 				logs = 'error';

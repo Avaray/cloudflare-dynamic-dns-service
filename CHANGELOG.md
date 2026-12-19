@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Toggleable log categories**: Every daemon log record now belongs to one of nine categories (`startup`, `ip_lookup`, `ip_change`, `zone_discovery`, `dns_records`, `dns_updates`, `duplicates`, `verification`, `errors`). Enable only the ones you care about via `CDDS_LOG_CATEGORIES` (unset = all enabled, empty = none, unknown names are rejected) or the new wizard step listing each category with its ON/OFF state. Category filtering applies on top of level filtering, on console, file and endpoint alike.
 - **Config path visibility**: The startup banner logs the resolved config file path, and `cdds status` prints the running daemon's config path (resolved from its `--env` argument, `CDDS_ENV_PATH` environment, or working directory; also exposed as `daemon.configPath` in `--json` output).
 
+### Changed
+
+- **Wizard — "IP changes only" is now a preset**: Selecting it in the log-level step stores `CDDS_LOG_LEVEL=info` with only the `ip_change` category enabled, instead of the separate `ip_only` level, so the level and category steps no longer duplicate each other; the category step that follows starts from this preset and can refine it (e.g. add `errors`). Existing `ip_only` configurations migrate automatically when re-saved through the wizard. `CDDS_LOG_LEVEL=ip_only` remains accepted in hand-written configurations, and `CDDS_LOG_ENDPOINT_LEVEL=ip_only` is unchanged (the per-sink endpoint filter cannot be expressed with the global categories).
+
 ### Fixed
 
 - **Direct `dist/main.js` startup**: Running the built `main.js` entry directly (e.g. `node dist/main.js`) silently exited without starting the daemon, because the bundled shared chunk reports `import.meta.main=false`. Entry detection now falls through to a resolved `argv[1]` check.

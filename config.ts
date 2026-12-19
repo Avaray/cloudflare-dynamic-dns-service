@@ -61,6 +61,19 @@ export function logPassesFilter(level: string, tag: string, filterLevel?: string
   return LOG_LEVEL_ORDER[lvl] >= LOG_LEVEL_ORDER[filterLevel as Exclude<LogLevel, "ip_only">];
 }
 
+/**
+ * Map a wizard log-level choice to stored settings. The "IP changes only"
+ * preset (`ip_only`) is stored as level `info` plus only the `ip_change`
+ * category enabled, so the level and category steps stay consistent and the
+ * next step can refine the preset. Regular levels leave categories untouched.
+ * The endpoint level still uses `ip_only` directly (per-sink, cannot be
+ * expressed with the global categories).
+ */
+export function resolveWizardLogLevel(choice: string): { level: LogLevel; categories?: LogCategory[] } {
+  if (choice === "ip_only") return { level: "info", categories: ["ip_change"] };
+  return { level: choice as LogLevel };
+}
+
 const pad2 = (n: number) => n.toString().padStart(2, "0");
 
 /** Local timestamp `YYYYMMDD-HHMMSS-mmm` (replaces the `datr` package). */

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, resolveWizardLogLevel } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -171,6 +171,17 @@ describe("log categories", () => {
     expect(LOG_CATEGORIES).toContain("verification");
     const bad = buildConfig({ ...validEnv, CDDS_LOG_CATEGORIES: "bogus_cat" });
     expect(() => validateConfig(bad)).toThrow("Unknown log categories");
+  });
+});
+
+describe("resolveWizardLogLevel (ip_only preset)", () => {
+  test("'IP changes only' preset seeds the ip_change category at info level", () => {
+    expect(resolveWizardLogLevel("ip_only")).toEqual({ level: "info", categories: ["ip_change"] });
+  });
+  test("regular levels pass through without touching categories", () => {
+    for (const level of ["debug", "info", "warn", "error"] as const) {
+      expect(resolveWizardLogLevel(level)).toEqual({ level });
+    }
   });
 });
 
