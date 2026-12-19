@@ -1,5 +1,8 @@
 import { describe, expect, test, afterEach } from "bun:test";
-import { detectApiKeyType, validateConfig, CloudflareDDNS, pickKeeperRecord, type CloudflareConfig } from "./main.ts";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { detectApiKeyType, validateConfig, CloudflareDDNS, pickKeeperRecord, acquireInstanceLock, type CloudflareConfig } from "./main.ts";
 import { buildConfig } from "./config.ts";
 
 describe("Cloudflare DDNS Utils", () => {
@@ -209,5 +212,42 @@ describe("CloudflareDDNS zone discovery and reads (stubbed fetch)", () => {
 
     const ddns = makeDdns() as any;
     await expect(ddns.getAllDNSRecords("home.example.com", "A")).rejects.toThrow("boom");
+  });
+});
+
+describe("acquireInstanceLock", () => {
+  const lockPath = () => join(mkdtempSync(join(tmpdir(), "cdds-lock-")), "cdds.lock");
+
+  test("acquires a free lock, writes our PID and releases it", () => {
+    const path = lockPath();
+    const lock = acquireInstanceLock(path);
+    expect(lock).not.toBeNull();
+    expect(readFileSync(path, "utf8")).toBe(String(process.pid));
+    lock!.release();
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("returns null when a live holder exists", () => {
+    const path = lockPath();
+    writeFileSync(path, "424242");
+    expect(acquireInstanceLock(path, () => true)).toBeNull();
+  });
+
+  test("reclaims a stale lock (dead/recycled holder)", () => {
+    const path = lockPath();
+    writeFileSync(path, "424242");
+    const lock = acquireInstanceLock(path, () => false);
+    expect(lock).not.toBeNull();
+    expect(readFileSync(path, "utf8")).toBe(String(process.pid));
+    lock!.release();
+  });
+
+  test("release does not remove another holder's lock file", () => {
+    const path = lockPath();
+    const lock = acquireInstanceLock(path)!;
+    writeFileSync(path, "999999");
+    lock.release();
+    expect(existsSync(path)).toBe(true);
+    expect(readFileSync(path, "utf8")).toBe("999999");
   });
 });

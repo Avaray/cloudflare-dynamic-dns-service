@@ -1,11 +1,11 @@
 import gip from "gip";
-import datr from "datr";
-import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
 import {
   applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath,
-  logPassesFilter, type CloudflareConfig, type LogLevel,
+  logPassesFilter, formatTimestamp, LineBuffer, isCddsProcess,
+  type CloudflareConfig, type LogLevel,
 } from "./config.ts";
 
 applyEarlyEnvArg();
@@ -28,6 +28,41 @@ interface DNSRecord {
   proxied: boolean;
   ttl: number;
   type: string;
+}
+
+export interface InstanceLock {
+  path: string;
+  release(): void;
+}
+
+/**
+ * Acquire the single-instance lock at `lockPath` (created exclusively, holds our PID).
+ * Returns null when a live CDDS process already holds it. Stale locks (dead or
+ * recycled PID) are reclaimed. `probePid` is injectable for tests.
+ */
+export function acquireInstanceLock(
+  lockPath: string,
+  probePid: (pid: number) => boolean = isCddsProcess,
+): InstanceLock | null {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(lockPath, String(process.pid), { encoding: "utf8", flag: "wx" });
+      return {
+        path: lockPath,
+        release: () => {
+          try {
+            if (readFileSync(lockPath, "utf8").trim() === String(process.pid)) unlinkSync(lockPath);
+          } catch {}
+        },
+      };
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") throw e;
+      const holder = parseInt(readFileSync(lockPath, "utf8").trim(), 10);
+      if (Number.isFinite(holder) && probePid(holder)) return null;
+      try { unlinkSync(lockPath); } catch {}
+    }
+  }
+  return null;
 }
 
 /** Pick the record to keep among duplicates: the oldest (least DNS churn), stable when dates are missing. */
@@ -67,10 +102,46 @@ class CloudflareDDNS {
   private targetInfos: TargetInfo[] = [];
 
   private ipChangeHandler: ((message: string) => void) | null = null;
+  private cycleEndHandler: ((success: boolean) => void) | null = null;
+  private activeSignal: AbortSignal | undefined;
+  private cycleErrorCount = 0;
 
   /** Register a direct handler for IP-change log records (bypasses string matching on console output). */
   public setIpChangeHandler(handler: ((message: string) => void) | null): void {
     this.ipChangeHandler = handler;
+  }
+
+  /** Register a handler called after every update cycle with its overall success (for healthcheck pings). */
+  public setCycleEndHandler(handler: ((success: boolean) => void) | null): void {
+    this.cycleEndHandler = handler;
+  }
+
+  /** Current public IP addresses (used by `cdds check`). */
+  public async fetchCurrentIPs(): Promise<{ ipv4: string | null; ipv6: string | null }> {
+    return this.getCurrentIP();
+  }
+
+  /** Verify the configured credentials against the Cloudflare API (used by `cdds check`). */
+  public async checkCredentials(): Promise<boolean> {
+    const url = this.config.apiKeyType === "token"
+      ? "https://api.cloudflare.com/client/v4/user/tokens/verify"
+      : "https://api.cloudflare.com/client/v4/zones?per_page=1";
+    const response = await this.cfFetch(url, { method: "GET", headers: this.getAuthHeaders() });
+    const data = await this.cfJson<{ success: boolean }>(response).catch(() => ({ success: false }));
+    return response.ok && data.success;
+  }
+
+  /** Resolve the zone for every configured target (used by `cdds check`). */
+  public async discoverZones(): Promise<Array<{ target: string; zoneId?: string; error?: string }>> {
+    const results: Array<{ target: string; zoneId?: string; error?: string }> = [];
+    for (const target of this.config.targets) {
+      try {
+        results.push({ target, zoneId: await this.getZoneId(target) });
+      } catch (e: any) {
+        results.push({ target, error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    return results;
   }
 
   constructor(config: CloudflareConfig) {
@@ -91,15 +162,19 @@ class CloudflareDDNS {
     return headers;
   }
 
-  /** fetch with timeout and limited retry on 429/5xx/network errors. */
+  /** fetch with timeout and limited retry on 429/5xx/network errors. Honors the active cycle signal. */
   private async cfFetch(url: string, init: RequestInit = {}, retries = 2): Promise<Response> {
     let lastError: unknown = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
+      if (this.activeSignal?.aborted) throw new Error("Aborted");
       const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      this.activeSignal?.addEventListener("abort", onAbort, { once: true });
       const timer = setTimeout(() => controller.abort(), 15000);
       try {
         const response = await fetch(url, { ...init, signal: controller.signal });
         clearTimeout(timer);
+        this.activeSignal?.removeEventListener("abort", onAbort);
         if ((response.status === 429 || response.status >= 500) && attempt < retries) {
           const retryAfter = Number(response.headers.get("Retry-After"));
           await this.sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 1000 * (attempt + 1));
@@ -108,6 +183,7 @@ class CloudflareDDNS {
         return response;
       } catch (e) {
         clearTimeout(timer);
+        this.activeSignal?.removeEventListener("abort", onAbort);
         lastError = e;
         if (attempt < retries) {
           await this.sleep(1000 * (attempt + 1));
@@ -514,9 +590,42 @@ class CloudflareDDNS {
     }
   }
 
-  // Verify the write landed by reading the record back from the Cloudflare API
-  // (read-after-write consistency check, not a public-DNS propagation check).
-  // Uses a raw read so verification has no duplicate-cleanup side effects.
+  /** Query one DNS-over-HTTPS provider; returns the answer IPs, or null when unreachable. */
+  private async queryDoH(
+    provider: { name: string; url: string },
+    target: string,
+    recordType: "A" | "AAAA",
+  ): Promise<string[] | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const onAbort = () => controller.abort();
+    this.activeSignal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const sep = provider.url.includes("?") ? "&" : "?";
+      const url = `${provider.url}${sep}name=${encodeURIComponent(target)}&type=${recordType}`;
+      const response = await fetch(url, {
+        headers: { Accept: "application/dns-json" },
+        signal: controller.signal,
+      });
+      if (!response.ok) return null;
+      const data = (await response.json()) as { Answer?: Array<{ type: number; data: string }> };
+      const wantedType = recordType === "A" ? 1 : 28;
+      return (data.Answer ?? []).filter((a) => a.type === wantedType).map((a) => a.data);
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      this.activeSignal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  /**
+   * Verify a DNS write in two phases: (1) read-after-write through the Cloudflare
+   * API, then (2) independent public resolvers over DNS-over-HTTPS (Cloudflare +
+   * Google) to confirm real propagation. Proxied records skip phase 2 because
+   * public resolvers only ever see Cloudflare edge IPs for them. If every DoH
+   * provider is unreachable, the API result is trusted.
+   */
   private async verifyDNSUpdate(
     target: string,
     expectedIP: string,
@@ -524,7 +633,10 @@ class CloudflareDDNS {
     maxRetries: number = 5,
   ): Promise<boolean> {
     if (this.config.dryRun) return true;
+
+    let apiOk = false;
     for (let i = 0; i < maxRetries; i++) {
+      if (this.activeSignal?.aborted) return false;
       await this.sleep(2000); // Wait 2 seconds between checks
 
       let record: DNSRecord | null = null;
@@ -534,30 +646,76 @@ class CloudflareDDNS {
         record = null;
       }
       if (record && record.content === expectedIP) {
-        if (this.config.logs) {
-          console.log(`DNS update verified: ${target} points to ${expectedIP}`);
-        }
-        return true;
+        apiOk = true;
+        break;
       }
-
       if (this.config.logs) {
-        console.log(
-          `Waiting for DNS propagation for ${target}... (attempt ${i + 1}/${maxRetries})`,
-        );
+        console.log(`Waiting for DNS update to land for ${target}... (attempt ${i + 1}/${maxRetries})`);
       }
     }
 
+    if (!apiOk) {
+      if (this.config.logs) {
+        console.log(`DNS verification timed out for ${target}, but update may still be processing`);
+      }
+      return false;
+    }
     if (this.config.logs) {
-      console.log(
-        `DNS verification timed out for ${target}, but update may still be processing`,
+      console.log(`DNS update verified via Cloudflare API: ${target} points to ${expectedIP}`);
+    }
+    if (this.config.proxied) {
+      if (this.config.logs) {
+        console.log(`Skipping public-resolver check for ${target}: proxied records resolve to Cloudflare edge IPs`);
+      }
+      return true;
+    }
+
+    const providers = [
+      { name: "Cloudflare", url: "https://cloudflare-dns.com/dns-query" },
+      { name: "Google", url: "https://dns.google/resolve" },
+    ];
+    const maxAttempts = 12; // ~60s of polling at 5s intervals
+    let sawAnswer = false;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (this.activeSignal?.aborted) return false;
+      const results = await Promise.all(
+        providers.map(async (p) => ({ provider: p.name, ips: await this.queryDoH(p, target, recordType) })),
       );
+      if (results.some((r) => r.ips !== null)) sawAnswer = true;
+      const matched = results.filter((r) => r.ips?.includes(expectedIP)).map((r) => r.provider);
+      if (matched.length > 0) {
+        if (this.config.logs) {
+          console.log(`DNS propagation confirmed via ${matched.join(" + ")} DoH: ${target} → ${expectedIP}`);
+        }
+        return true;
+      }
+      if (attempt < maxAttempts - 1) {
+        if (this.config.logs) {
+          console.log(`Waiting for DNS propagation for ${target}... (attempt ${attempt + 1}/${maxAttempts})`);
+        }
+        await this.sleep(5000);
+      }
+    }
+
+    if (!sawAnswer) {
+      if (this.config.logs) {
+        console.log(`Public resolvers unreachable for ${target}; trusting the Cloudflare API result`);
+      }
+      return true;
+    }
+    if (this.config.logs) {
+      console.log(`Public resolvers still serve the old address for ${target} (expected ${expectedIP}); likely still propagating`);
     }
     return false;
   }
 
-  // Utility function for sleeping
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  // Utility function for sleeping; resolves early when the cycle is aborted.
+  private sleep(ms: number, signal: AbortSignal | undefined = this.activeSignal): Promise<void> {
+    return new Promise((resolve) => {
+      if (signal?.aborted) { resolve(); return; }
+      const timer = setTimeout(resolve, ms);
+      signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+    });
   }
 
   private logIpChange(message: string): void {
@@ -607,6 +765,7 @@ class CloudflareDDNS {
             type,
           );
           if (!createSuccess) {
+            this.cycleErrorCount++;
             if (this.config.logs) {
               console.error(`Failed to create ${type} record for ${target}`);
             }
@@ -648,6 +807,7 @@ class CloudflareDDNS {
         // Update DNS record, passing the already-fetched record to avoid redundant API call
         const updateSuccess = await this.updateDNSRecord(target, ip, type, dnsRecord);
         if (!updateSuccess) {
+          this.cycleErrorCount++;
           if (this.config.logs) {
             console.error(`Failed to update DNS ${type} record for ${target}`);
           }
@@ -655,12 +815,14 @@ class CloudflareDDNS {
           await this.verifyDNSUpdate(target, ip, type);
         }
        } catch (error) {
+         this.cycleErrorCount++;
          if (this.config.logs) {
            console.error(`Error updating ${type} record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
          }
        }
       }
     } catch (error) {
+      this.cycleErrorCount++;
       if (this.config.logs) {
         console.error(
           `Error in update cycle for ${target}: ${error instanceof Error ? error.message : String(error)}`,
@@ -669,13 +831,20 @@ class CloudflareDDNS {
     }
   }
 
-  // Main update cycle for all targets
-  private async performUpdate(): Promise<void> {
+  // Main update cycle for all targets. The signal aborts in-flight requests
+  // and sleeps so shutdown interrupts even a mid-cycle update.
+  private async performUpdate(signal?: AbortSignal): Promise<void> {
+    this.activeSignal = signal;
+    this.cycleErrorCount = 0;
     try {
       if (this.config.logs) {
         console.log(`Checking current IP...`);
       }
       this.currentIP = await this.getCurrentIP();
+      if (!signal?.aborted) {
+        if ((this.config.ipType === "ipv4" || this.config.ipType === "both") && !this.currentIP.ipv4) this.cycleErrorCount++;
+        if ((this.config.ipType === "ipv6" || this.config.ipType === "both") && !this.currentIP.ipv6) this.cycleErrorCount++;
+      }
       if (this.config.logs) {
         const ips = [];
         if (this.currentIP.ipv4) ips.push(`IPv4: ${this.currentIP.ipv4}`);
@@ -685,6 +854,7 @@ class CloudflareDDNS {
 
       // Process each target
       for (const target of this.config.targets) {
+        if (signal?.aborted) break;
         if (this.config.logs && this.config.targets.length > 1) {
           console.log(`Processing target: ${target}`);
         }
@@ -696,10 +866,16 @@ class CloudflareDDNS {
       if (this.currentIP.ipv4) this.lastKnownIP.ipv4 = this.currentIP.ipv4;
       if (this.currentIP.ipv6) this.lastKnownIP.ipv6 = this.currentIP.ipv6;
     } catch (error) {
+      this.cycleErrorCount++;
       if (this.config.logs) {
         console.error(
           `Error in update cycle: ${error instanceof Error ? error.message : String(error)}`,
         );
+      }
+    } finally {
+      this.activeSignal = undefined;
+      if (!signal?.aborted) {
+        try { this.cycleEndHandler?.(this.cycleErrorCount === 0); } catch {}
       }
     }
   }
@@ -727,7 +903,7 @@ class CloudflareDDNS {
     }
 
     // Initial check on startup
-    await this.performUpdate();
+    await this.performUpdate(signal);
 
     // Keep the process running
     if (this.config.logs) {
@@ -750,7 +926,7 @@ class CloudflareDDNS {
         console.log("─".repeat(50));
         console.log("Running scheduled check");
       }
-      await this.performUpdate();
+      await this.performUpdate(signal);
     }
     if (this.config.logs) {
       console.log("Shutting down Cloudflare DDNS service...");
@@ -765,6 +941,7 @@ let cachedConfig: CloudflareConfig | null = null;
 export function getConfig(): CloudflareConfig {
   if (!cachedConfig) {
     cachedConfig = buildConfig(process.env, process.argv.includes("--dry-run"));
+    if (process.argv.includes("--allow-multiple")) cachedConfig.allowMultipleInstances = true;
   }
   return cachedConfig;
 }
@@ -801,7 +978,27 @@ export async function startDaemon() {
   const origWarn = console.warn;
   const origDebug = console.debug;
 
-  let logLinesCounter = 0;
+  // Non-blocking log file handling: an in-memory tail buffer drives rotation,
+  // and all file writes run through a serialized async queue (no sync whole-file
+  // reads/writes on the event loop). The buffer is seeded once from the existing
+  // file tail so a pre-existing oversized log gets trimmed on the first rotation.
+  const lineBuffer = new LineBuffer(config.logMaxLines);
+  let linesSinceRewrite = 0;
+  let fileQueue: Promise<void> = Promise.resolve();
+  const enqueueFileOp = (op: () => Promise<void>) => {
+    fileQueue = fileQueue.then(op).catch(() => {});
+  };
+  if (config.logFile) {
+    fsp.readFile(logFilePath, "utf8")
+      .then((text) => {
+        if (lineBuffer.length === 0) {
+          for (const line of text.split("\n").filter((l) => l.length > 0).slice(-config.logMaxLines)) {
+            lineBuffer.push(line);
+          }
+        }
+      })
+      .catch(() => {});
+  }
 
   function formatArg(a: any): string {
     if (typeof a === "string") return a;
@@ -816,7 +1013,7 @@ export async function startDaemon() {
     const passesEndpoint = !!config.logEndpoint && logPassesFilter(level, tag, config.logEndpointLevel ?? config.logLevel);
     if (!passesMain && !passesEndpoint) return;
 
-    const ts = datr({ precision: "ms", separator: "-" });
+    const ts = formatTimestamp();
     const rawMsg = args.map(formatArg).join(" ");
     const cleanMsg = rawMsg.replace(/\x1b\[[0-9;]*m/g, "");
 
@@ -846,22 +1043,22 @@ export async function startDaemon() {
     }
 
     if (passesMain && config.logFile) {
-      try {
-        appendFileSync(logFilePath, fileOut + "\n", "utf8");
-        logLinesCounter++;
-        
-        // Truncate only periodically (e.g. every 100 lines) to avoid I/O bottlenecks
-        if (logLinesCounter > 100) {
-          logLinesCounter = 0;
-          let existing = "";
-          try { existing = readFileSync(logFilePath, "utf8"); } catch (e: any) { if (e.code !== "ENOENT") throw e; }
-          const lines = existing.split("\n").filter((l: string) => l.length > 0);
-          if (lines.length > config.logMaxLines) {
-            lines.splice(0, lines.length - config.logMaxLines);
-            writeFileSync(logFilePath, lines.join("\n") + "\n", "utf8");
-          }
+      lineBuffer.push(fileOut);
+      linesSinceRewrite++;
+      const lineToAppend = fileOut;
+      // Rewrite from the in-memory buffer only periodically (every 100 lines at
+      // the cap) instead of re-reading the whole file synchronously.
+      const rewriteSnapshot =
+        lineBuffer.length >= config.logMaxLines && linesSinceRewrite > 100
+          ? lineBuffer.toArray().join("\n") + "\n"
+          : null;
+      if (rewriteSnapshot !== null) linesSinceRewrite = 0;
+      enqueueFileOp(async () => {
+        await fsp.appendFile(logFilePath, lineToAppend + "\n", "utf8");
+        if (rewriteSnapshot !== null) {
+          await fsp.writeFile(logFilePath, rewriteSnapshot, "utf8");
         }
-      } catch (_) {}
+      });
     }
 
     const endpoint = config.logEndpoint;
@@ -903,13 +1100,45 @@ export async function startDaemon() {
     // IP-change records are routed explicitly instead of string-matching console output.
     ddnsService.setIpChangeHandler((message) => writeLog("info", "IP_CHANGE", [message]));
 
+    // Optional dead-man's-switch ping after every cycle (healthchecks.io style):
+    // success pings the URL as-is, failures ping "<url>/fail".
+    if (config.healthcheckUrl) {
+      const healthcheckUrl = config.healthcheckUrl;
+      ddnsService.setCycleEndHandler((ok) => {
+        const url = ok ? healthcheckUrl : `${healthcheckUrl.replace(/\/$/, "")}/fail`;
+        const hcController = new AbortController();
+        const hcTimer = setTimeout(() => hcController.abort(), 5000);
+        fetch(url, { method: "GET", signal: hcController.signal })
+          .catch(() => {})
+          .finally(() => clearTimeout(hcTimer));
+      });
+    }
+
+    // Single-instance lock (default on; disable with CDDS_ALLOW_MULTIPLE_INSTANCES=true
+    // or the --allow-multiple flag). Prevents two daemons fighting over the same records.
+    const lockPath = resolve(logDir, "cdds.lock");
+    let instanceLock: InstanceLock | null = null;
+    if (!config.allowMultipleInstances) {
+      instanceLock = acquireInstanceLock(lockPath);
+      if (!instanceLock) {
+        origError(`Another CDDS instance is already running (lock file: ${lockPath}).`);
+        origError(`Stop it first, or allow multiple instances with --allow-multiple / CDDS_ALLOW_MULTIPLE_INSTANCES=true.`);
+        process.exit(1);
+      }
+    }
+
     const abortController = new AbortController();
     const onSignal = () => abortController.abort();
     process.once("SIGINT", onSignal);
     process.once("SIGTERM", onSignal);
-    await ddnsService.start(abortController.signal);
-    process.removeListener("SIGINT", onSignal);
-    process.removeListener("SIGTERM", onSignal);
+    try {
+      await ddnsService.start(abortController.signal);
+    } finally {
+      process.removeListener("SIGINT", onSignal);
+      process.removeListener("SIGTERM", onSignal);
+      instanceLock?.release();
+      await fileQueue;
+    }
   } catch (error) {
     // Use the original console.error so the message is visible even when the
     // configured log level (e.g. ip_only) would filter it out of the sinks.
