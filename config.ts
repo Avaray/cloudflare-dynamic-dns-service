@@ -1,0 +1,245 @@
+import { readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { resolve, dirname } from "node:path";
+
+export type LogLevel = "debug" | "info" | "warn" | "error" | "ip_only";
+
+export interface CloudflareConfig {
+  apiKey: string;
+  apiKeyType: "key" | "token";
+  checkIntervalMinutes?: number;
+  dryRun: boolean;
+  email: string;
+  ipType?: "ipv4" | "ipv6" | "both";
+  logs: boolean;
+  logConsole: boolean;
+  logFile: boolean | string;
+  logEndpoint?: string | false;
+  logEndpointLevel?: LogLevel;
+  discordUsername?: string;
+  discordMessageFormat?: string;
+  logFormat: "text" | "json";
+  logLevel: LogLevel;
+  logMaxLines: number;
+  proxied?: boolean;
+  recordId?: string;
+  targets: string[];
+  ttl: number;
+  zoneId: string;
+}
+
+const LOG_LEVELS: LogLevel[] = ["debug", "info", "warn", "error", "ip_only"];
+const LOG_LEVEL_ORDER: Record<Exclude<LogLevel, "ip_only">, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+
+/** Does a log record with `level`/`tag` pass a sink filter of `filterLevel`? */
+export function logPassesFilter(level: string, tag: string, filterLevel?: string): boolean {
+  if (!filterLevel) return true;
+  if (filterLevel === "ip_only") return tag === "IP_CHANGE";
+  const lvl = level in LOG_LEVEL_ORDER ? (level as Exclude<LogLevel, "ip_only">) : "info";
+  if (!(filterLevel in LOG_LEVEL_ORDER)) return true;
+  return LOG_LEVEL_ORDER[lvl] >= LOG_LEVEL_ORDER[filterLevel as Exclude<LogLevel, "ip_only">];
+}
+
+export function getEnvPath(): string {
+  return process.env.CDDS_ENV_PATH ? resolve(process.env.CDDS_ENV_PATH) : resolve(process.cwd(), ".env");
+}
+
+export function getLogDir(): string {
+  return process.env.CDDS_LOGS_DIR ? resolve(process.env.CDDS_LOGS_DIR) : dirname(getEnvPath());
+}
+
+function unquoteValue(raw: string): string {
+  const v = raw.trim();
+  if (v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+    return v.slice(1, -1).replace(/\\n/g, "\n").replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+  }
+  if (v.length >= 2 && v.startsWith("'") && v.endsWith("'")) {
+    return v.slice(1, -1);
+  }
+  // Unquoted: strip trailing inline comment introduced by whitespace + '#'
+  const commentIdx = v.search(/\s#/);
+  return (commentIdx === -1 ? v : v.slice(0, commentIdx)).trim();
+}
+
+/** Parse .env text into a record. Handles `export `, quotes and inline comments. */
+export function parseEnvText(text: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eqIndex = trimmed.indexOf("=");
+    if (eqIndex === -1) continue;
+    const key = trimmed.slice(0, eqIndex).trim().replace(/^export\s+/, "");
+    if (!key) continue;
+    env[key] = unquoteValue(trimmed.slice(eqIndex + 1));
+  }
+  return env;
+}
+
+/** Load the .env file into process.env (existing variables win). Missing file is fine. */
+export function loadDotEnv(envPath: string = getEnvPath()): void {
+  try {
+    const parsed = parseEnvText(readFileSync(envPath, "utf8"));
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!(key in process.env)) process.env[key] = value;
+    }
+  } catch {
+    // .env file is optional
+  }
+}
+
+/** Parse a global `--env`/`-e` argument early and set CDDS_ENV_PATH. */
+export function applyEarlyEnvArg(argv: string[] = process.argv): void {
+  const idx = argv.findIndex((a) => a === "--env" || a === "-e");
+  if (idx !== -1 && argv[idx + 1]) {
+    process.env.CDDS_ENV_PATH = resolve(argv[idx + 1]);
+  }
+}
+
+/** Write a config file atomically with mode 0600 (it contains secrets). */
+export function writeConfigFileAtomic(path: string, content: string): void {
+  const tmp = `${path}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (e) {
+    try { unlinkSync(tmp); } catch {}
+    throw e;
+  }
+}
+
+export function parseTargets(targetsString: string): string[] {
+  if (!targetsString || targetsString.trim() === "") return [];
+  return targetsString
+    .split(",")
+    .map((t) => t.trim().replace(/\.$/, "").toLowerCase())
+    .filter((t) => t.length > 0);
+}
+
+export function getTargets(env: Record<string, string | undefined> = process.env): string[] {
+  if (env.CDDS_TARGETS && env.CDDS_TARGETS.trim() !== "") {
+    return parseTargets(env.CDDS_TARGETS);
+  }
+  return ["subdomain.yourdomain.com"];
+}
+
+/** Auto-detect: 37 hex chars = Global API key, anything else = scoped token. */
+export function detectApiKeyType(key: string): "key" | "token" {
+  return /^[0-9a-f]{37}$/i.test(key) ? "key" : "token";
+}
+
+/**
+ * Resolve the effective API key type. An explicit user setting
+ * (`key`/`token`) wins; `auto`/empty falls back to detection.
+ * Invalid explicit values are returned as-is (cast) so validateConfig rejects them.
+ */
+export function resolveApiKeyType(key: string, explicit?: string | null): "key" | "token" {
+  const e = explicit?.trim().toLowerCase();
+  if (!e || e === "auto") return detectApiKeyType(key);
+  return e as "key" | "token";
+}
+
+function parseNumberOrNaN(raw: string | undefined, fallback: string): number {
+  return Number(raw ?? fallback);
+}
+
+/** Build a CloudflareConfig from an env record (process.env or a parsed .env file). */
+export function buildConfig(env: Record<string, string | undefined>, dryRun = false): CloudflareConfig {
+  const apiKey = env.CDDS_API_KEY ?? "your_cloudflare_api_key_here";
+  const isSystemd = env.CDDS_SYSTEMD_MODE === "true";
+  const wantsLegacyLog = env.CDDS_ACTION_LOGFILE === "true" || env.CDDS_IP_LOGFILE === "true";
+
+  let logFile: boolean | string = false;
+  if (env.CDDS_LOG_FILE) {
+    if (env.CDDS_LOG_FILE.toLowerCase() === "true") logFile = true;
+    else if (env.CDDS_LOG_FILE.toLowerCase() !== "false") logFile = env.CDDS_LOG_FILE;
+  } else if (wantsLegacyLog && !isSystemd) {
+    logFile = true;
+  }
+
+  let logEndpoint: string | false = false;
+  if (env.CDDS_LOG_ENDPOINT && env.CDDS_LOG_ENDPOINT.toLowerCase() !== "false" && env.CDDS_LOG_ENDPOINT.trim() !== "") {
+    logEndpoint = env.CDDS_LOG_ENDPOINT.trim();
+  }
+
+  const logLevelRaw = (env.CDDS_LOG_LEVEL ?? (env.CDDS_LOGS === "false" ? "error" : "info")).toLowerCase();
+  const ipTypeRaw = (env.CDDS_IP_TYPE ?? "ipv4").toLowerCase();
+
+  return {
+    apiKey,
+    apiKeyType: resolveApiKeyType(apiKey, env.CDDS_API_KEY_TYPE),
+    checkIntervalMinutes: parseNumberOrNaN(env.CDDS_CHECK_INTERVAL, "5"),
+    dryRun,
+    email: env.CDDS_EMAIL ?? "your_email@example.com",
+    ipType: (["ipv4", "ipv6", "both"].includes(ipTypeRaw) ? ipTypeRaw : ipTypeRaw) as CloudflareConfig["ipType"],
+    logs: true,
+    logConsole: env.CDDS_LOG_CONSOLE !== "false",
+    logFile,
+    logEndpoint,
+    logEndpointLevel: env.CDDS_LOG_ENDPOINT_LEVEL ? (env.CDDS_LOG_ENDPOINT_LEVEL.toLowerCase() as LogLevel) : undefined,
+    discordUsername: env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS",
+    discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT ?? "**[{level}]** {message}",
+    logFormat: ((env.CDDS_LOG_FORMAT ?? "text").toLowerCase() as "text" | "json"),
+    logLevel: logLevelRaw as LogLevel,
+    logMaxLines: parseNumberOrNaN(env.CDDS_LOG_MAX_LINES, "1000"),
+    proxied: env.CDDS_PROXIED?.toLowerCase() === "true",
+    targets: getTargets(env),
+    ttl: parseNumberOrNaN(env.CDDS_TTL, "60"),
+    zoneId: env.CDDS_ZONE_ID ?? "",
+  };
+}
+
+const DOMAIN_REGEX = /^(?:[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?\.)+(?:[a-zA-Z]{2,}|xn--[a-zA-Z0-9-]{2,})\.?$/;
+
+export function validateConfig(config: CloudflareConfig): void {
+  if (!["key", "token"].includes(config.apiKeyType)) {
+    throw new Error(`Invalid CDDS_API_KEY_TYPE: "${config.apiKeyType}" (expected "key", "token" or "auto")`);
+  }
+  if (config.apiKeyType === "key") {
+    if (!config.email || config.email === "your_email@example.com") {
+      throw new Error("Please set your Cloudflare email (CDDS_EMAIL environment variable) when using API key");
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(config.email)) {
+      throw new Error(`Invalid email address format: ${config.email}`);
+    }
+  }
+  if (!config.apiKey || config.apiKey === "your_cloudflare_api_key_here") {
+    throw new Error("Please set your Cloudflare API key/token (CDDS_API_KEY environment variable)");
+  }
+  if (!config.targets || config.targets.length === 0 || config.targets.some((t) => t === "subdomain.yourdomain.com")) {
+    throw new Error("Please set your target domain(s) (CDDS_TARGETS environment variable - comma-separated for multiple targets)");
+  }
+  for (const target of config.targets) {
+    if (!DOMAIN_REGEX.test(target)) {
+      throw new Error(`Invalid domain name format: ${target}`);
+    }
+  }
+  if (!Number.isFinite(config.ttl) || !Number.isInteger(config.ttl) || config.ttl < 60 || config.ttl > 604800) {
+    throw new Error(`TTL must be an integer between 60 and 604800 seconds (got: ${config.ttl})`);
+  }
+  if (!Number.isFinite(config.checkIntervalMinutes) || config.checkIntervalMinutes! < 1) {
+    throw new Error("Check interval must be at least 1 minute");
+  }
+  if (config.ipType && !["ipv4", "ipv6", "both"].includes(config.ipType)) {
+    throw new Error("IP Type must be one of: 'ipv4', 'ipv6', 'both'");
+  }
+  if (config.logLevel && !LOG_LEVELS.includes(config.logLevel)) {
+    throw new Error("Log level must be one of: debug, info, warn, error, ip_only");
+  }
+  if (config.logEndpointLevel && !LOG_LEVELS.includes(config.logEndpointLevel)) {
+    throw new Error("Endpoint log level must be one of: debug, info, warn, error, ip_only");
+  }
+  if (!["text", "json"].includes(config.logFormat)) {
+    throw new Error(`Log format must be one of: text, json (got: ${config.logFormat})`);
+  }
+  if (!Number.isFinite(config.logMaxLines) || config.logMaxLines < 1) {
+    throw new Error("CDDS_LOG_MAX_LINES must be a positive number");
+  }
+  if (config.logEndpoint) {
+    try {
+      const url = new URL(config.logEndpoint);
+      if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error();
+    } catch {
+      throw new Error(`Invalid log endpoint URL: ${config.logEndpoint}`);
+    }
+  }
+}
