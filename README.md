@@ -15,7 +15,7 @@ If your [ISP](https://en.wikipedia.org/wiki/Internet_service_provider) frequentl
   - **[Launchd](https://en.wikipedia.org/wiki/Launchd):** It uses LaunchDaemon on macOS to start the service in the background (requires `sudo`).
   - **[PM2](https://pm2.keymetrics.io/):** Node.js ecosystem process manager integration.
 - **Smart DNS Management:**
-  - **Dual-Stack Support:** Choose between `ipv4` (A records), `ipv6` (AAAA records), or `both` simultaneously.
+  - **Dual-Stack Support:** Choose between `ipv4` (A records), `ipv6` (AAAA records), or `both` simultaneously. Only the selected family is managed — records of the other family are left untouched.
   - Auto-discovers Cloudflare Zone IDs.
   - Auto-detects your API credential type (Global Key vs Scoped Token).
   - Multi-target support (update multiple subdomains at once).
@@ -69,6 +69,7 @@ When you run `cdds`, you will be greeted by an interactive menu with the followi
 | ---------------- | ---------------------------------------------------------------- |
 | `cdds`           | Open interactive UI (configuration wizard + service manager)     |
 | `cdds start`     | Run the DDNS updater in the **foreground** (blocks terminal)     |
+| `cdds start --dry-run` | Foreground run that only logs what would change, without calling the Cloudflare API |
 | `cdds daemon`    | Run the DDNS updater in the **background** (detached process)    |
 | `cdds stop`      | Stop the background daemon                                       |
 | `cdds status`    | Check if the background daemon is currently running              |
@@ -90,6 +91,7 @@ CDDS relies on environment variables for configuration. You can provide these by
 | Variable | Description |
 | :--- | :--- |
 | **`CDDS_API_KEY`** | Cloudflare API key or token (Auto-detected based on length/format). |
+| **`CDDS_API_KEY_TYPE`** | Force the credential type instead of auto-detection: `key` (Global API key, requires `CDDS_EMAIL`), `token` (scoped token), or `auto` (default). |
 | **`CDDS_EMAIL`** | Cloudflare account email (only required if using Global API key). |
 | **`CDDS_TARGETS`** | Domains to update (comma separated, e.g., `web.example.com,api.example.com`). |
 | **`CDDS_ZONE_ID`** | Cloudflare zone ID. Auto-discovered if left empty. |

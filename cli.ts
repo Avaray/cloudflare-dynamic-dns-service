@@ -167,7 +167,7 @@ export function isCddsProcess(pid: number): boolean {
 	return pidLooksLikeCdds(readCmdline(pid));
 }
 
-export const FALLBACK_VERSION = '1.15.0';
+export const FALLBACK_VERSION = '1.16.0';
 
 /** Read the version from the package.json next to dist/ (installed layout) or the repo root (dev). */
 export async function getPackageVersion(): Promise<string> {

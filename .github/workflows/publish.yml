@@ -76,7 +76,10 @@ jobs:
       - name: Install Dependencies
         run: bun install
 
-      # 5. Run tests - if any fail, the release is aborted
+      # 5. Typecheck and run tests - if anything fails, the release is aborted
+      - name: Typecheck
+        run: bunx tsc --noEmit
+
       - name: Run Test Suite
         run: bun test
 

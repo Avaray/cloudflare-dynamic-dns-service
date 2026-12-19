@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.16.0] - 2026-12-19
+
+### Fixed
+- **Service managers — stop/remove without configuration**: Stopping or removing an installed systemd (and PM2/Task Scheduler/launchd) service no longer fails with a missing-`.env` error when the CLI is launched from a directory without a configuration file. Only install/reload actions that recreate the unit require a valid configuration.
+- **Validation — NaN bypass**: Non-numeric `CDDS_TTL`, `CDDS_CHECK_INTERVAL`, `CDDS_LOG_MAX_LINES`, invalid `CDDS_LOG_FORMAT` and out-of-range values are now rejected instead of passing validation (previously `NaN` comparisons slipped through and could spin the update loop).
+- **Updater — built-in daemon restart**: Restarting the built-in daemon after an upgrade now actually starts a new daemon process (previously it only sent SIGTERM and reported success, leaving the daemon stopped).
+- **Logging — endpoint level isolation**: `CDDS_LOG_ENDPOINT_LEVEL` is now applied independently of the main log level, so e.g. `CDDS_LOG_LEVEL=ip_only` with `CDDS_LOG_ENDPOINT_LEVEL=error` correctly delivers errors to the endpoint.
+- **Zone discovery**: No longer queries the bare TLD (e.g. `com`) when auto-discovering zone IDs, and zone-apex targets are found correctly.
+- **Paths with spaces**: All service installers and the daemon spawner now use decoded, properly quoted paths, so installations under directories containing spaces work.
+- **PID safety**: `cdds stop`/`status`/daemon manager verify the PID still belongs to a CDDS process before signalling it, protecting against PID reuse.
+- **Duplicate records**: The record kept during duplicate cleanup is now the oldest one (least DNS churn) instead of an arbitrary one, and failed deletions are no longer reported as successful.
+
+### Changed
+- **IP type handling**: Selecting `ipv4` or `ipv6` no longer deletes records of the other family; only the selected family is managed.
+- **Security**: The configuration wizard masks the API key while typing, writes `.env` atomically with `0600` permissions, validates the configuration before saving, and service commands no longer go through a shell (systemd unit is hardened with `ProtectSystem=strict`).
+- **Graceful shutdown**: The daemon now handles SIGINT/SIGTERM and exits its loop cleanly instead of being killed mid-cycle.
+- **API robustness**: Cloudflare API calls have timeouts and retry on 429/5xx responses.
+
+### Added
+- **`CDDS_API_KEY_TYPE`**: Option to force the credential type (`key`/`token`) instead of auto-detection; also selectable in the configuration wizard.
+- **CI**: Publishing now runs `tsc --noEmit` in addition to the test suite.
+
+---
+
 ## [1.15.0] - 2026-08-14
 
 ### Added
