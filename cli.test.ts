@@ -1,6 +1,6 @@
 import { test, expect, describe, afterEach, beforeEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { detectRuntime, isNewer, actionRequiresConfig, pidLooksLikeCdds, getScriptPath, FALLBACK_VERSION, maskSecretValue, isSecretConfigKey, parseConfigSetPairs } from './cli';
+import { detectRuntime, isNewer, actionRequiresConfig, pidLooksLikeCdds, getScriptPath, FALLBACK_VERSION, maskSecretValue, isSecretConfigKey, parseConfigSetPairs, systemdEscapePath } from './cli';
 
 describe('detectRuntime', () => {
 	let originalBun: string | undefined;
@@ -184,6 +184,16 @@ describe('misc regressions', () => {
 		const p = getScriptPath();
 		expect(p).not.toContain('%20');
 		expect(p.endsWith('cli.ts') || p.endsWith('cli.js')).toBe(true);
+	});
+
+	test('systemdEscapePath leaves plain paths untouched (no quotes)', () => {
+		expect(systemdEscapePath('/root')).toBe('/root');
+		expect(systemdEscapePath('/home/dav/cdds')).toBe('/home/dav/cdds');
+	});
+
+	test('systemdEscapePath escapes spaces and % for bare-path settings', () => {
+		expect(systemdEscapePath('/home/dav/My Dir/cdds')).toBe('/home/dav/My\\x20Dir/cdds');
+		expect(systemdEscapePath('/home/dav/100%dir')).toBe('/home/dav/100%%dir');
 	});
 
 	test('FALLBACK_VERSION matches package.json (bump both together)', () => {

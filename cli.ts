@@ -181,6 +181,9 @@ export const xmlEscape = (s: string): string => s.replace(/&/g, '&amp;').replace
 /** Quote one token for a systemd ExecStart line. */
 export const systemdQuote = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
+/** Escape a path for systemd settings that take bare paths (WorkingDirectory, ReadWritePaths). Quotes are not accepted there (they become part of the path and fail verification as "not absolute"); spaces are written as \x20 and % as %% (specifier escaping). */
+export const systemdEscapePath = (s: string): string => s.replace(/%/g, '%%').replace(/ /g, '\\x20');
+
 // (pidLooksLikeCdds / isCddsProcess / readProcessCmdline live in config.ts)
 
 export const FALLBACK_VERSION = '1.18.0';
@@ -1089,20 +1092,18 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-WorkingDirectory=${systemdQuote(projectPath)}
+WorkingDirectory=${systemdEscapePath(projectPath)}
 ExecStart=${execStart}
 Restart=on-failure
 RestartSec=10
 Environment=${systemdQuote(`PATH=${process.env.PATH || ''}`)}
 Environment=${systemdQuote(`CDDS_ENV_PATH=${envPath}`)}
 Environment=${systemdQuote('CDDS_SYSTEMD_MODE=true')}
-StandardOutput=syslog
-StandardError=syslog
 SyslogIdentifier=${SERVICE_NAME}
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=${writeDirs.map(systemdQuote).join(' ')}
+ReadWritePaths=${writeDirs.map(systemdEscapePath).join(' ')}
 
 [Install]
 WantedBy=multi-user.target
