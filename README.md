@@ -1,5 +1,7 @@
 # **CDDS** ![](https://api.iconify.design/logos:cloudflare-icon.svg) Cloudflare Dynamic DNS Service
 
+[![CI](https://github.com/Avaray/cloudflare-dynamic-dns-service/actions/workflows/ci.yml/badge.svg)](https://github.com/Avaray/cloudflare-dynamic-dns-service/actions/workflows/ci.yml)
+
 A lightweight [Dynamic DNS](https://en.wikipedia.org/wiki/Dynamic_DNS) (DDNS) client for [Cloudflare](https://cloudflare.com) users who want to use their own
 [domains](https://en.wikipedia.org/wiki/Domain_name) for home-hosted services.
 
