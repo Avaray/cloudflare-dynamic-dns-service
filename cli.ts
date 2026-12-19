@@ -2,7 +2,7 @@
 import process from 'process';
 import { execFileSync, spawn } from 'child_process';
 import { promises as fsPromises } from 'node:fs';
-import { appendFileSync, writeFileSync, unlinkSync, existsSync, readFileSync, realpathSync } from 'fs';
+import { appendFileSync, writeFileSync, unlinkSync, existsSync, readFileSync, realpathSync, openSync, readSync, closeSync, fstatSync, statSync } from 'fs';
 import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'path';
 
@@ -12,12 +12,15 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 };
 import * as readline from 'readline';
 
-import datr from 'datr';
-import { startDaemon, getConfig } from './main.ts';
+import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
 import {
 	validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType,
-	getEnvPath, getLogDir, writeConfigFileAtomic, type CloudflareConfig,
+	getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp,
+	pidLooksLikeCdds, isCddsProcess, readProcessCmdline,
+	type CloudflareConfig,
 } from './config.ts';
+
+export { pidLooksLikeCdds, isCddsProcess };
 
 const isWindows = process.platform === 'win32';
 
@@ -151,23 +154,9 @@ export const xmlEscape = (s: string): string =>
 /** Quote one token for a systemd ExecStart line. */
 export const systemdQuote = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 
-/** Does a /proc/<pid>/cmdline look like a CDDS process? Null = could not be read (not Linux) — do not block. */
-export function pidLooksLikeCdds(cmdline: string | null): boolean {
-	if (cmdline === null) return true;
-	return /cli\.(js|ts)\b|main\.(js|ts)\b|\bcdds\b/.test(cmdline);
-}
+// (pidLooksLikeCdds / isCddsProcess / readProcessCmdline live in config.ts)
 
-const readCmdline = (pid: number): string | null => {
-	try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' '); } catch { return null; }
-};
-
-/** True when `pid` exists and (where checkable on Linux) is actually a CDDS process — guards against PID reuse. */
-export function isCddsProcess(pid: number): boolean {
-	try { process.kill(pid, 0); } catch { return false; }
-	return pidLooksLikeCdds(readCmdline(pid));
-}
-
-export const FALLBACK_VERSION = '1.16.0';
+export const FALLBACK_VERSION = '1.17.0';
 
 /** Read the version from the package.json next to dist/ (installed layout) or the repo root (dev). */
 export async function getPackageVersion(): Promise<string> {
@@ -202,7 +191,7 @@ export function actionRequiresConfig(manager: string, action: string): boolean {
 const fileExists = async (path: string) => { try { await fsPromises.access(path); return true; } catch { return false; } };
 
 const logMessage = (msg: string) => {
-	const line = `[${datr({ precision: 'ms', separator: '-' })}] ${msg}\n`;
+	const line = `[${formatTimestamp()}] ${msg}\n`;
 	try { appendFileSync(resolve(getLogDir(), 'cli-manager.log'), line); } catch (e) {}
 };
 
@@ -1368,7 +1357,7 @@ const runDaemonManager = async () => {
 						if (e.code === 'EPERM') { exists = true; eperm = true; }
 					}
 					// A recycled PID of an unrelated process must not count as our daemon.
-					if (exists && pidLooksLikeCdds(readCmdline(stored))) {
+					if (exists && pidLooksLikeCdds(readProcessCmdline(stored))) {
 						pid = stored;
 						running = true;
 						requiresElevated = eperm;
@@ -1689,6 +1678,133 @@ const checkForUpdates = async () => {
 };
 
 
+interface CheckItem { name: string; ok: boolean; detail: string }
+
+/** `cdds check [--json]` — validate config and probe Cloudflare credentials, zones and IP lookup. Exit 1 on any failure. */
+const runCheck = async (json: boolean): Promise<void> => {
+	const items: CheckItem[] = [];
+	const report = (name: string, ok: boolean, detail: string) => { items.push({ name, ok, detail }); };
+
+	let cfg: CloudflareConfig | null = null;
+	try {
+		cfg = getConfig();
+		validateConfig(cfg);
+		report('Configuration', true, `env file: ${getEnvPath()}, targets: ${cfg.targets.join(', ')} (api key type: ${cfg.apiKeyType})`);
+	} catch (e: any) {
+		report('Configuration', false, e.message);
+	}
+
+	if (cfg) {
+		// logs:false keeps probe chatter out of the report (and out of --json stdout).
+		const ddns = new CloudflareDDNS({ ...cfg, logs: false });
+		try {
+			const ok = await ddns.checkCredentials();
+			report('Cloudflare credentials', ok, ok ? 'API accepts the configured credentials' : 'API rejected the configured credentials');
+		} catch (e: any) {
+			report('Cloudflare credentials', false, e.message);
+		}
+
+		for (const zone of await ddns.discoverZones()) {
+			report(`Zone for ${zone.target}`, !!zone.zoneId, zone.zoneId ? `zone ID ${zone.zoneId}` : (zone.error || 'no zone found'));
+		}
+
+		try {
+			const ips = await ddns.fetchCurrentIPs();
+			const needV4 = cfg.ipType === 'ipv4' || cfg.ipType === 'both';
+			const needV6 = cfg.ipType === 'ipv6' || cfg.ipType === 'both';
+			const ok = (!needV4 || !!ips.ipv4) && (!needV6 || !!ips.ipv6);
+			const detail = [ips.ipv4 ? `IPv4 ${ips.ipv4}` : null, ips.ipv6 ? `IPv6 ${ips.ipv6}` : null].filter(Boolean).join(', ') || 'no address detected';
+			report('Public IP lookup', ok, detail);
+			if ((needV4 && !ips.ipv4) || (needV6 && !ips.ipv6)) {
+				items[items.length - 1].detail += ' (a required family could not be detected)';
+			}
+		} catch (e: any) {
+			report('Public IP lookup', false, e.message);
+		}
+	}
+
+	const allOk = items.every((i) => i.ok);
+	if (json) {
+		console.log(JSON.stringify({ ok: allOk, checks: items }, null, 2));
+	} else {
+		console.log('--- CDDS CHECK ---');
+		for (const item of items) {
+			console.log(`${item.ok ? '\x1b[32m✓\x1b[0m' : '\x1b[31m✗\x1b[0m'} ${item.name}: ${item.detail}`);
+		}
+		console.log(allOk ? '\x1b[32mAll checks passed.\x1b[0m' : '\x1b[31mSome checks failed (see above).\x1b[0m');
+	}
+	process.exit(allOk ? 0 : 1);
+};
+
+const systemdUnitExists = (): boolean => {
+	try { runFile('systemctl', ['cat', 'cloudflare-dynamic-dns-service'], { stdio: 'ignore', timeout: 5000 }); return true; } catch { return false; }
+};
+
+/** `cdds logs [-f|--follow] [-n lines] [--systemd|--file path]` — show daemon logs from file or journal. */
+const runLogs = async (args: string[]): Promise<void> => {
+	const follow = args.includes('-f') || args.includes('--follow');
+	const nIdx = args.findIndex((a) => a === '-n' || a === '--lines');
+	const parsedN = nIdx !== -1 ? parseInt(args[nIdx + 1], 10) : 50;
+	const lineCount = Number.isFinite(parsedN) && parsedN > 0 ? parsedN : 50;
+	const fileIdx = args.findIndex((a) => a === '--file');
+	const cfg = getConfig();
+	const filePath = fileIdx !== -1 && args[fileIdx + 1]
+		? resolve(args[fileIdx + 1])
+		: (typeof cfg.logFile === 'string' ? resolve(getLogDir(), cfg.logFile) : resolve(getLogDir(), 'cdds.log'));
+	const wantSystemd = args.includes('--systemd') || args.includes('--journalctl');
+	const useSystemd = wantSystemd || (fileIdx === -1 && !existsSync(filePath) && !isWindows && isSystemdAvailable() && systemdUnitExists());
+
+	if (useSystemd) {
+		const journalArgs = ['-u', 'cloudflare-dynamic-dns-service', '-n', String(lineCount)];
+		if (follow) journalArgs.push('-f');
+		const child = spawn('journalctl', journalArgs, { stdio: 'inherit' });
+		child.on('error', (e) => { console.error(`Failed to run journalctl: ${e.message}`); process.exit(1); });
+		child.on('exit', (code) => process.exit(code ?? 0));
+		return;
+	}
+
+	if (!existsSync(filePath)) {
+		console.error(`Log file not found: ${filePath}`);
+		console.error('The daemon may not have file logging enabled (CDDS_LOG_FILE), or runs under systemd (try: cdds logs --systemd).');
+		process.exit(1);
+	}
+
+	const printTail = (fromOffset: number): number => {
+		const fd = openSync(filePath, 'r');
+		try {
+			const size = fstatSync(fd).size;
+			const start = fromOffset > 0 ? fromOffset : Math.max(0, size - 256 * 1024);
+			if (size <= start) return size;
+			const len = size - start;
+			const buf = Buffer.alloc(len);
+			readSync(fd, buf, 0, len, start);
+			const text = buf.toString('utf8');
+			if (fromOffset === 0) {
+				const lines = text.split('\n').filter((l) => l.length > 0);
+				const tail = lines.slice(-lineCount);
+				if (tail.length > 0) console.log(tail.join('\n'));
+			} else if (text) {
+				process.stdout.write(text);
+			}
+			return size;
+		} finally {
+			closeSync(fd);
+		}
+	};
+
+	let offset = printTail(0);
+	if (follow) {
+		console.log(`\x1b[90m--- following ${filePath} (Ctrl+C to stop) ---\x1b[0m`);
+		setInterval(() => {
+			try {
+				const currentSize = statSync(filePath).size;
+				if (currentSize < offset) offset = 0; // truncated/rotated
+				if (currentSize > offset) offset = printTail(offset);
+			} catch {}
+		}, 500);
+	}
+};
+
 // --- MAIN CLI ENTRY POINT ---
 const main = async () => {
 	// Parse global flags like --env or --debug
@@ -1705,7 +1821,14 @@ const main = async () => {
 			process.argv.splice(debugArgIndex, 1);
 			continue;
 		}
-		
+
+		const multiArgIndex = process.argv.findIndex(arg => arg === '--allow-multiple');
+		if (multiArgIndex !== -1) {
+			process.env.CDDS_ALLOW_MULTIPLE_INSTANCES = 'true';
+			process.argv.splice(multiArgIndex, 1);
+			continue;
+		}
+
 		break;
 	}
 
@@ -1768,7 +1891,7 @@ const main = async () => {
 			// Never signal a recycled PID that no longer belongs to CDDS.
 			// (EPERM/ESRCH propagate to the handler below.)
 			process.kill(pid, 0);
-			if (!pidLooksLikeCdds(readCmdline(pid))) {
+			if (!pidLooksLikeCdds(readProcessCmdline(pid))) {
 				console.log(`PID ${pid} from the PID file is not a CDDS process (recycled PID) — refusing to kill it. Stale PID file cleaned.`);
 				await fsPromises.writeFile(getPidFile(), '', "utf8");
 				return;
@@ -1794,31 +1917,115 @@ const main = async () => {
 			}
 		}
 		return;
+	} else if (command === 'check') {
+		await runCheck(args.includes('--json'));
+		return;
+	} else if (command === 'logs') {
+		await runLogs(args.slice(1));
+		return;
 	} else if (command === 'status') {
+		const asJson = args.includes('--json');
 		try {
-			if (!(await fileExists(getPidFile()))) {
-				console.log("CDDS daemon: NOT running (no PID file found).");
-				process.exit(0);
-			}
-			const pid = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
-			if (!pid || isNaN(pid)) {
-				console.log("CDDS daemon: NOT running (invalid PID file).");
-				process.exit(0);
-			}
-			try {
-				process.kill(pid, 0);
-				if (!pidLooksLikeCdds(readCmdline(pid))) {
-					console.log(`CDDS daemon: NOT running (stale/recycled PID: ${pid}).`);
-					try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+			// Built-in daemon (PID file) — first line keeps its historical format.
+			let daemonRunning = false;
+			let daemonPid: number | null = null;
+			let daemonLine = "CDDS daemon: NOT running (no PID file found).";
+			if (await fileExists(getPidFile())) {
+				const pid = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
+				if (!pid || isNaN(pid)) {
+					daemonLine = "CDDS daemon: NOT running (invalid PID file).";
 				} else {
-					console.log(`CDDS daemon: RUNNING (PID: ${pid})`);
+					try {
+						process.kill(pid, 0);
+						if (!pidLooksLikeCdds(readProcessCmdline(pid))) {
+							daemonLine = `CDDS daemon: NOT running (stale/recycled PID: ${pid}).`;
+							try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+						} else {
+							daemonRunning = true;
+							daemonPid = pid;
+							daemonLine = `CDDS daemon: RUNNING (PID: ${pid})`;
+						}
+					} catch (err: any) {
+						if (err.code === 'EPERM') {
+							daemonRunning = true;
+							daemonPid = pid;
+							daemonLine = `CDDS daemon: RUNNING (PID: ${pid}) [Requires Sudo to manage]`;
+						} else {
+							daemonLine = `CDDS daemon: NOT running (stale PID: ${pid}).`;
+							try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+						}
+					}
 				}
-			} catch (err: any) {
-				if (err.code === 'EPERM') {
-					console.log(`CDDS daemon: RUNNING (PID: ${pid}) [Requires Sudo to manage]`);
-				} else {
-					console.log(`CDDS daemon: NOT running (stale PID: ${pid}).`);
-					try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+			}
+
+			const services: Array<{ name: string; status: string; running: boolean }> = [];
+
+			if (!isWindows && isSystemdAvailable()) {
+				let status = 'Not Installed';
+				let running = false;
+				try {
+					const out = runFile('systemctl', ['show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'MainPID', 'cloudflare-dynamic-dns-service'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).toString();
+					const get = (k: string) => out.split('\n').find((l) => l.startsWith(`${k}=`))?.split('=')[1] || '';
+					if (get('LoadState') !== 'not-found') {
+						running = get('ActiveState') === 'active';
+						status = running ? `Running (PID: ${get('MainPID') !== '0' ? get('MainPID') : '?'})` : (get('ActiveState') === 'failed' ? 'Failed' : 'Stopped');
+					}
+				} catch {}
+				services.push({ name: 'Systemd', status, running });
+			}
+
+			if (isPM2Available()) {
+				let status = 'Not Installed';
+				let running = false;
+				try {
+					const raw = runPm2(['jlist'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
+					const proc = (JSON.parse(raw) as any[]).find((p) => p.name === 'Cloudflare-Dynamic-DNS-Service');
+					if (proc) {
+						running = proc.pm2_env?.status === 'online';
+						status = proc.pm2_env?.status || 'Unknown';
+					}
+				} catch (e: any) {
+					status = e?.code === 'EPERM' || e?.message?.includes('EPERM') ? 'Error (cannot connect to PM2 daemon)' : 'Unknown';
+				}
+				services.push({ name: 'PM2', status, running });
+			}
+
+			if (process.platform === 'darwin') {
+				const label = 'com.cdds.cloudflare-dynamic-dns-service';
+				let status = 'Not Installed';
+				let running = false;
+				try {
+					const out = runFile('launchctl', ['list', label], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
+					const pidMatch = out.match(/"PID"\s*=\s*(\d+)/);
+					if (pidMatch) { running = true; status = `Running (PID: ${pidMatch[1]})`; }
+					else status = 'Loaded (not running)';
+				} catch {
+					if (existsSync(`/Library/LaunchDaemons/${label}.plist`)) status = 'Stopped (unloaded)';
+				}
+				services.push({ name: 'Launchd', status, running });
+			}
+
+			if (isWindows) {
+				let status = 'Not Installed';
+				let running = false;
+				try {
+					const out = runFile('schtasks', ['/query', '/tn', TASK_NAME, '/fo', 'LIST'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString();
+					const m = out.match(/Status:\s+(.+)/i);
+					status = m ? m[1].trim() : 'Unknown';
+					running = status === 'Running';
+				} catch {}
+				services.push({ name: 'Windows Task Scheduler', status, running });
+			}
+
+			if (asJson) {
+				console.log(JSON.stringify({
+					daemon: { running: daemonRunning, pid: daemonPid },
+					services: services.map((s) => ({ name: s.name, status: s.status, running: s.running })),
+				}, null, 2));
+			} else {
+				console.log(daemonLine);
+				for (const svc of services) {
+					console.log(`${svc.name} service: ${svc.status}`);
 				}
 			}
 		} catch (err: any) {
@@ -1842,7 +2049,9 @@ Usage:
   cdds start        Run daemon in foreground (blocks terminal)
   cdds daemon       Run daemon in background (detached)
   cdds stop         Stop background daemon
-  cdds status       Check if background daemon is running
+  cdds status       Show status of the daemon and installed services (--json supported)
+  cdds check        Validate configuration and probe Cloudflare API, zones and IP (--json supported)
+  cdds logs         Show daemon logs (-f follow, -n lines, --systemd, --file <path>)
   cdds upgrade      Check for updates and optionally upgrade
   cdds version      Show version information (-v, --version)
   cdds help         Show this help message
@@ -1851,6 +2060,7 @@ Global options (may be placed before or after the command):
   --env, -e <path>  Use a custom configuration file instead of ./.env
   --debug, -d       Enable debug logging for the CLI
   --dry-run         (with "start") Log DNS changes without calling the Cloudflare API
+  --allow-multiple  (with "start") Run even if another CDDS instance is already running
 `);
 		return;
 	}
