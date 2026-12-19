@@ -139,7 +139,7 @@ dist
 deno.lock*
 
 # Bun
-bun.lock*
+bun.lockb
 
 # Node
 package.lock*

@@ -13,35 +13,62 @@ on:
         required: false
         default: ''
 
+# Least privilege by default; jobs that need more opt in explicitly.
+permissions:
+  contents: read
+
+# Serialize publishes for a ref so two rapid pushes cannot race the registry
+# (versions are immutable on npm; the loser would fail noisily).
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   check-version:
     name: Check Version
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       should_publish: ${{ steps.version_check.outputs.should_publish }}
+      version: ${{ steps.version_check.outputs.version }}
     steps:
       # 1. Checkout the repository code
       - name: Checkout Repository
         uses: actions/checkout@v7
 
-      # 3. If triggered manually with a version input, bump package.json version
+      # 2. If triggered manually with a version input, bump package.json version.
+      # The resolved version is exported as a job output below and re-applied
+      # in the publish job's fresh checkout.
       - name: Bump Version (manual trigger only)
         if: github.event_name == 'workflow_dispatch' && inputs.version != ''
-        run: npm version ${{ inputs.version }} --no-git-tag-version --allow-same-version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if ! echo "$INPUT_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "Invalid version format: $INPUT_VERSION (expected e.g. 1.2.0 or 2.0.0-beta.1)"
+            exit 1
+          fi
+          npm version "$INPUT_VERSION" --no-git-tag-version --allow-same-version
 
-      # 4. Check if version already exists on NPM via HTTP (no Node.js setup needed,
+      # 3. Check if version already exists on NPM via HTTP (no Node.js setup needed,
       # jq and curl are pre-installed on all GitHub Actions ubuntu runners).
+      # Only a definitive 404 means "not published yet"; any other non-200
+      # (rate limit, registry outage) fails the check instead of proceeding.
       - name: Check if Version Exists
         id: version_check
         run: |
           LOCAL_VERSION=$(jq -r '.version' package.json)
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://registry.npmjs.org/cloudflare-dynamic-dns-service/$LOCAL_VERSION)
+          echo "version=$LOCAL_VERSION" >> $GITHUB_OUTPUT
+          HTTP_STATUS=$(curl -s --retry 3 --retry-all-errors -o /dev/null -w "%{http_code}" https://registry.npmjs.org/cloudflare-dynamic-dns-service/$LOCAL_VERSION)
           if [ "$HTTP_STATUS" = "200" ]; then
             echo "Version $LOCAL_VERSION is already published. Skipping."
             echo "should_publish=false" >> $GITHUB_OUTPUT
-          else
+          elif [ "$HTTP_STATUS" = "404" ]; then
             echo "Version $LOCAL_VERSION is new. Proceeding..."
             echo "should_publish=true" >> $GITHUB_OUTPUT
+          else
+            echo "Unexpected HTTP $HTTP_STATUS while checking version $LOCAL_VERSION on the npm registry."
+            exit 1
           fi
 
   publish:
@@ -51,8 +78,9 @@ jobs:
     # when the version hasn't changed.
     if: needs.check-version.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
-      contents: read
+      contents: write # Required for creating the GitHub Release
       id-token: write # Required for NPM Provenance attestation
     steps:
       # 1. Checkout the repository code again for this job
@@ -66,24 +94,43 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
-      # 3. Setup Bun (Lightning fast package manager)
+      # 3. Setup Bun (pinned for reproducible installs)
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: 1.5.0
 
-      # 4. Install dependencies using Bun
+      # 4. Apply the version resolved by check-version (covers manual dispatch
+      # inputs, which only exist in that job's checkout otherwise)
+      - name: Apply Resolved Version
+        env:
+          RESOLVED_VERSION: ${{ needs.check-version.outputs.version }}
+        run: npm version "$RESOLVED_VERSION" --no-git-tag-version --allow-same-version
+
+      # 5. Install dependencies using Bun (frozen against the committed lockfile)
       - name: Install Dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
-      # 5. Typecheck and run tests - if anything fails, the release is aborted
+      # 6. Typecheck and run tests - if anything fails, the release is aborted
       - name: Typecheck
         run: bunx tsc --noEmit
 
       - name: Run Test Suite
         run: bun test
 
-      # 6. Publish to NPM
+      # 7. Smoke-test the actual tarball (exercises prepack build + changelog
+      # trim, then installs the result and runs the shipped binary)
+      - name: Smoke Test Tarball
+        run: |
+          mkdir -p /tmp/cdds-smoke
+          npm pack --pack-destination /tmp/cdds-smoke
+          cd /tmp/cdds-smoke
+          npm init -y >/dev/null 2>&1
+          npm install ./cloudflare-dynamic-dns-service-*.tgz
+          ./node_modules/.bin/cdds version
+          ./node_modules/.bin/cdds help | head -5
+
+      # 8. Publish to NPM
       # For prerelease versions (e.g. 2.0.0-beta.1, 2.0.0-rc.0), the tag is
       # automatically extracted from the version string and passed via --tag.
       # Otherwise, it falls back to the default 'latest' tag.
@@ -104,3 +151,31 @@ jobs:
           else
             npm publish --provenance --access public
           fi
+
+      # 9. Create the GitHub Release (tag v<version>) with this version's
+      # CHANGELOG section as notes. Skipped when the release already exists
+      # (e.g. a re-run after a successful publish).
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESOLVED_VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          TAG="v$RESOLVED_VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists. Skipping."
+            exit 0
+          fi
+          awk -v ver="$RESOLVED_VERSION" '
+            index($0, "## [" ver "]") == 1 { in_section = 1; next }
+            /^## \[/ { if (in_section) exit }
+            in_section { print }
+          ' CHANGELOG.md > /tmp/release-notes.md
+          if [ ! -s /tmp/release-notes.md ]; then
+            echo "No CHANGELOG section found for $RESOLVED_VERSION"
+            exit 1
+          fi
+          RELEASE_ARGS=()
+          if [[ "$RESOLVED_VERSION" == *"-"* ]]; then
+            RELEASE_ARGS+=(--prerelease)
+          fi
+          gh release create "$TAG" --title "$TAG" --notes-file /tmp/release-notes.md "${RELEASE_ARGS[@]}"
