@@ -1,0 +1,30 @@
+{
+  "$schema": "https://biomejs.dev/schemas/2.6.11/schema.json",
+  "formatter": {
+    "enabled": true,
+    "lineWidth": 320
+  },
+  "linter": {
+    "enabled": false
+  },
+  "javascript": {
+    "formatter": {
+      "indentStyle": "space",
+      "indentWidth": 2
+    }
+  },
+  "files": {
+    "ignoreUnknown": true,
+    "includes": ["**/*.ts", "!dist/**", "!node_modules/**"]
+  },
+  "overrides": [
+    {
+      "includes": ["cli.ts", "cli.test.ts"],
+      "javascript": {
+        "formatter": {
+          "indentStyle": "tab"
+        }
+      }
+    }
+  ]
+}
