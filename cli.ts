@@ -186,7 +186,7 @@ export const systemdEscapePath = (s: string): string => s.replace(/%/g, '%%').re
 
 // (pidLooksLikeCdds / isCddsProcess / readProcessCmdline live in config.ts)
 
-export const FALLBACK_VERSION = '1.18.0';
+export const FALLBACK_VERSION = '1.19.0';
 
 /** Read the version from the package.json next to dist/ (installed layout) or the repo root (dev). */
 export async function getPackageVersion(): Promise<string> {
