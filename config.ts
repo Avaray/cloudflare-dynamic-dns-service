@@ -76,6 +76,15 @@ export function pidLooksLikeCdds(cmdline: string | null): boolean {
   return /cli\.(js|ts)\b|main\.(js|ts)\b|\bcdds\b/.test(cmdline);
 }
 
+/** Extract the `--env`/`-e` argument value from a process cmdline, if present. */
+export function configPathFromCmdline(cmdline: string | null): string | null {
+  if (!cmdline) return null;
+  const tokens = cmdline.split(/\s+/).filter(Boolean);
+  const idx = tokens.findIndex((t) => t === "--env" || t === "-e");
+  if (idx === -1 || !tokens[idx + 1]) return null;
+  return tokens[idx + 1];
+}
+
 /** Read a process cmdline on Linux; null everywhere else or on error. */
 export function readProcessCmdline(pid: number): string | null {
   try {

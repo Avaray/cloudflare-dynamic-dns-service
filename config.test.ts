@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -171,6 +171,18 @@ describe("log categories", () => {
     expect(LOG_CATEGORIES).toContain("verification");
     const bad = buildConfig({ ...validEnv, CDDS_LOG_CATEGORIES: "bogus_cat" });
     expect(() => validateConfig(bad)).toThrow("Unknown log categories");
+  });
+});
+
+describe("configPathFromCmdline", () => {
+  test("extracts --env and -e values", () => {
+    expect(configPathFromCmdline("node /x/dist/cli.js start --env /home/u/cdds/.env")).toBe("/home/u/cdds/.env");
+    expect(configPathFromCmdline("bun cli.ts start -e custom.env")).toBe("custom.env");
+  });
+  test("returns null when no env argument is present", () => {
+    expect(configPathFromCmdline("node /x/dist/cli.js start")).toBeNull();
+    expect(configPathFromCmdline(null)).toBeNull();
+    expect(configPathFromCmdline("node cli.js start --env")).toBeNull();
   });
 });
 
