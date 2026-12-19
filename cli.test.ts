@@ -1,5 +1,6 @@
 import { test, expect, describe, afterEach, beforeEach } from "bun:test";
-import { detectRuntime, isNewer } from "./cli";
+import { readFileSync } from "node:fs";
+import { detectRuntime, isNewer, actionRequiresConfig, pidLooksLikeCdds, getScriptPath, FALLBACK_VERSION } from "./cli";
 
 describe("detectRuntime", () => {
     let originalBun: string | undefined;
@@ -102,5 +103,62 @@ describe("isNewer", () => {
         expect(isNewer("1.12.2", "1.12.1")).toBe(true);
         expect(isNewer("1.12.1", "1.12.2")).toBe(false);
         expect(isNewer("1.12.10", "1.12.9")).toBe(true);
+    });
+
+    test("handles prerelease suffixes", () => {
+        expect(isNewer("1.13.0", "1.13.0-beta.1")).toBe(true);
+        expect(isNewer("1.13.0-beta.1", "1.13.0")).toBe(false);
+        expect(isNewer("1.13.0-beta.2", "1.13.0-beta.1")).toBe(true);
+        expect(isNewer("1.13.0-beta.1", "1.13.0-beta.2")).toBe(false);
+    });
+});
+
+describe("actionRequiresConfig", () => {
+    test("systemd stop/remove/start work without a local config", () => {
+        expect(actionRequiresConfig("systemd", "pause")).toBe(false);
+        expect(actionRequiresConfig("systemd", "remove")).toBe(false);
+        expect(actionRequiresConfig("systemd", "resume")).toBe(false);
+        expect(actionRequiresConfig("systemd", "install")).toBe(true);
+        expect(actionRequiresConfig("systemd", "reload")).toBe(true);
+    });
+
+    test("other managers follow the same rule", () => {
+        expect(actionRequiresConfig("pm2", "pause")).toBe(false);
+        expect(actionRequiresConfig("pm2", "remove")).toBe(false);
+        expect(actionRequiresConfig("pm2", "save")).toBe(false);
+        expect(actionRequiresConfig("pm2", "resume")).toBe(false);
+        expect(actionRequiresConfig("pm2", "install")).toBe(true);
+        expect(actionRequiresConfig("taskscheduler", "pause")).toBe(false);
+        expect(actionRequiresConfig("taskscheduler", "reload")).toBe(false);
+        expect(actionRequiresConfig("taskscheduler", "install")).toBe(true);
+        expect(actionRequiresConfig("launchd", "stop")).toBe(false);
+        expect(actionRequiresConfig("launchd", "start")).toBe(false);
+        expect(actionRequiresConfig("launchd", "remove")).toBe(false);
+        expect(actionRequiresConfig("launchd", "install")).toBe(true);
+    });
+});
+
+describe("pidLooksLikeCdds", () => {
+    test("recognizes CDDS command lines and rejects recycled PIDs", () => {
+        expect(pidLooksLikeCdds("/usr/bin/node /home/u/dist/cli.js start")).toBe(true);
+        expect(pidLooksLikeCdds("bun run /home/u/cli.ts start")).toBe(true);
+        expect(pidLooksLikeCdds("/usr/bin/sleep 100")).toBe(false);
+        expect(pidLooksLikeCdds("/usr/bin/python3 server.py")).toBe(false);
+    });
+    test("unreadable cmdline (non-Linux / permissions) does not block", () => {
+        expect(pidLooksLikeCdds(null)).toBe(true);
+    });
+});
+
+describe("misc regressions", () => {
+    test("getScriptPath returns a decoded path without %20", () => {
+        const p = getScriptPath();
+        expect(p).not.toContain("%20");
+        expect(p.endsWith("cli.ts") || p.endsWith("cli.js")).toBe(true);
+    });
+
+    test("FALLBACK_VERSION matches package.json (bump both together)", () => {
+        const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
+        expect(FALLBACK_VERSION).toBe(pkg.version);
     });
 });

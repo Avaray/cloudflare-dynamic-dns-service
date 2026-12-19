@@ -1,17 +1,23 @@
 #!/usr/bin/env node
 import process from 'process';
-import { execSync as nodeExecSync, spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import { promises as fsPromises } from 'node:fs';
-import { appendFileSync, writeFileSync, unlinkSync, existsSync } from 'fs';
+import { appendFileSync, writeFileSync, unlinkSync, existsSync, readFileSync, realpathSync } from 'fs';
+import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'path';
 
-const execSync = (cmd: string, options: any = {}) => {
-	return nodeExecSync(cmd, { windowsHide: true, ...options });
+/** Run a command with an argv array — no shell, so paths with spaces/quotes cannot break or inject. */
+const runFile = (cmd: string, args: string[], options: any = {}) => {
+	return execFileSync(cmd, args, { windowsHide: true, timeout: 30000, ...options });
 };
 import * as readline from 'readline';
 
 import datr from 'datr';
-import { startDaemon, validateConfig, type CloudflareConfig, detectApiKeyType } from './main.ts';
+import { startDaemon, getConfig } from './main.ts';
+import {
+	validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType,
+	getEnvPath, getLogDir, writeConfigFileAtomic, type CloudflareConfig,
+} from './config.ts';
 
 const isWindows = process.platform === 'win32';
 
@@ -35,25 +41,8 @@ export const debugLog = (msg: string | Error) => {
 	}
 };
 
-// Early synchronous .env read — loads CDDS_LOGS_DIR (and other vars) before any
-// module-level constants are computed, so getLogDir() returns the correct path
-// even when the user has set CDDS_LOGS_DIR inside the .env file itself.
-try {
-	const { readFileSync: _rfs } = await import('fs');
-	const _envPath = process.env.CDDS_ENV_PATH ? resolve(process.env.CDDS_ENV_PATH) : resolve(process.cwd(), '.env');
-	for (const line of _rfs(_envPath, 'utf8').split('\n')) {
-		const trimmed = line.trim();
-		if (!trimmed || trimmed.startsWith('#')) continue;
-		const eqIdx = trimmed.indexOf('=');
-		if (eqIdx === -1) continue;
-		const k = trimmed.slice(0, eqIdx).trim();
-		const v = trimmed.slice(eqIdx + 1).trim();
-		if (k && !(k in process.env)) process.env[k] = v;
-	}
-} catch {}
-
-const getEnvPath = () => process.env.CDDS_ENV_PATH ? resolve(process.env.CDDS_ENV_PATH) : resolve(process.cwd(), '.env');
-const getLogDir = () => process.env.CDDS_LOGS_DIR ? resolve(process.env.CDDS_LOGS_DIR) : dirname(getEnvPath());
+// (.env loading lives in config.ts; main.ts already applied --env + loadDotEnv
+// while being imported above, and getEnvPath/getLogDir are evaluated at call time.)
 
 // Lazy getter — evaluated at call time so CDDS_LOGS_DIR is always respected
 const getPidFile = () => resolve(getLogDir(), 'cdds.pid');
@@ -64,6 +53,7 @@ export interface RuntimeInfo {
 	servicePrefix: string;
 	serviceArgs: string;
 	fullCommand: string;
+	commandTokens: string[];
 	isSudo: boolean;
 	sudoUser: string | null;
 }
@@ -81,7 +71,7 @@ export function detectRuntime(): RuntimeInfo {
 	
 	let execPath = process.execPath;
 	try {
-		execPath = require('fs').realpathSync(execPath);
+		execPath = realpathSync(execPath);
 	} catch (e) {
 		// Ignore if realpath fails
 	}
@@ -91,36 +81,123 @@ export function detectRuntime(): RuntimeInfo {
 	let servicePrefix = '';
 	let serviceArgs = '';
 	let fullCommand = execPath;
+	let commandTokens: string[] = [execPath];
 	
 	if (engine === 'node') {
 		servicePrefix = '/usr/bin/env node';
 		fullCommand = servicePrefix;
+		commandTokens = ['/usr/bin/env', 'node'];
 	} else if (engine === 'deno') {
 		serviceArgs = 'run -A';
 		fullCommand = `${execPath} ${serviceArgs}`;
+		commandTokens = [execPath, 'run', '-A'];
 	} else if (engine === 'bun') {
 		if (execPath.includes('node') || execPath.endsWith('node.exe')) {
 			try {
-				execPath = execSync(isWindows ? "where bun" : "which bun", { encoding: "utf8" }).toString().trim().split('\n')[0].trim();
+				execPath = runFile(isWindows ? 'where' : 'which', ['bun'], { encoding: "utf8" }).toString().trim().split('\n')[0].trim();
 			} catch {
 				execPath = 'bun';
 			}
 		}
 		fullCommand = execPath;
+		commandTokens = [execPath];
 	}
-	
-	return { engine, execPath, servicePrefix, serviceArgs, fullCommand, isSudo, sudoUser };
+
+	return { engine, execPath, servicePrefix, serviceArgs, fullCommand, commandTokens, isSudo, sudoUser };
 }
 
 
-export const parseVer = (v: string) => v.replace(/^v/, '').split('.').map(Number);
-export const isNewer = (a: string, b: string): boolean => {
-	const [aMaj, aMin, aPat] = parseVer(a);
-	const [bMaj, bMin, bPat] = parseVer(b);
-	if (aMaj !== bMaj) return aMaj > bMaj;
-	if (aMin !== bMin) return aMin > bMin;
-	return aPat > bPat;
+export const parseVer = (v: string) => v.replace(/^v/, '').split('-')[0].split('.').map((p) => parseInt(p, 10) || 0);
+
+const parseVerFull = (v: string) => {
+	const [core, ...preParts] = v.replace(/^v/, '').split('-');
+	return { core: core.split('.').map((p) => parseInt(p, 10) || 0), pre: preParts.join('-').split('.').filter(Boolean) };
 };
+
+/** True when version `a` is newer than `b`. Handles prerelease suffixes (a release outranks its prereleases). */
+export const isNewer = (a: string, b: string): boolean => {
+	const va = parseVerFull(a);
+	const vb = parseVerFull(b);
+	for (let i = 0; i < 3; i++) {
+		const x = va.core[i] ?? 0;
+		const y = vb.core[i] ?? 0;
+		if (x !== y) return x > y;
+	}
+	if (va.pre.length === 0 && vb.pre.length > 0) return true;
+	if (va.pre.length > 0 && vb.pre.length === 0) return false;
+	for (let i = 0; i < Math.max(va.pre.length, vb.pre.length); i++) {
+		const x = va.pre[i];
+		const y = vb.pre[i];
+		if (x === undefined) return false;
+		if (y === undefined) return true;
+		const xn = /^\d+$/.test(x) ? Number(x) : null;
+		const yn = /^\d+$/.test(y) ? Number(y) : null;
+		if (xn !== null && yn !== null) { if (xn !== yn) return xn > yn; }
+		else if (xn !== null) return false; // numeric identifiers rank below alphanumeric
+		else if (yn !== null) return true;
+		else if (x !== y) return x > y;
+	}
+	return false;
+};
+
+/** This module's on-disk path, decoded (handles spaces and Windows drive letters via fileURLToPath). */
+export const getScriptPath = (): string => {
+	try { return fileURLToPath(import.meta.url); } catch { return process.argv[1]; }
+};
+
+export const xmlEscape = (s: string): string =>
+	s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+
+/** Quote one token for a systemd ExecStart line. */
+export const systemdQuote = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/** Does a /proc/<pid>/cmdline look like a CDDS process? Null = could not be read (not Linux) — do not block. */
+export function pidLooksLikeCdds(cmdline: string | null): boolean {
+	if (cmdline === null) return true;
+	return /cli\.(js|ts)\b|main\.(js|ts)\b|\bcdds\b/.test(cmdline);
+}
+
+const readCmdline = (pid: number): string | null => {
+	try { return readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0/g, ' '); } catch { return null; }
+};
+
+/** True when `pid` exists and (where checkable on Linux) is actually a CDDS process — guards against PID reuse. */
+export function isCddsProcess(pid: number): boolean {
+	try { process.kill(pid, 0); } catch { return false; }
+	return pidLooksLikeCdds(readCmdline(pid));
+}
+
+export const FALLBACK_VERSION = '1.15.0';
+
+/** Read the version from the package.json next to dist/ (installed layout) or the repo root (dev). */
+export async function getPackageVersion(): Promise<string> {
+	for (const rel of ['../package.json', './package.json']) {
+		try {
+			const pkg = JSON.parse(await fsPromises.readFile(new URL(rel, import.meta.url), 'utf8'));
+			if (pkg?.version) return pkg.version;
+		} catch {}
+	}
+	return FALLBACK_VERSION;
+}
+
+/**
+ * Which service-manager actions genuinely need a valid .env configuration.
+ * Stop/remove (and starting an already-installed service) must work even when
+ * the user launched the CLI without a config in the current directory.
+ */
+export function actionRequiresConfig(manager: string, action: string): boolean {
+	switch (manager) {
+		case 'systemd':
+		case 'launchd':
+			return action === 'install' || action === 'reload';
+		case 'pm2':
+			return action === 'install' || action === 'reload';
+		case 'taskscheduler':
+			return action === 'install';
+		default:
+			return true;
+	}
+}
 
 const fileExists = async (path: string) => { try { await fsPromises.access(path); return true; } catch { return false; } };
 
@@ -134,7 +211,7 @@ const clearScreen = () => {
 	process.stdout.write('\x1Bc');
 };
 
-const textPrompt = (question: string, defaultValue: string = '', allowSaveAction: boolean = false): Promise<string> => {
+const textPrompt = (question: string, defaultValue: string = '', allowSaveAction: boolean = false, secret: boolean = false): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		let currentDefault = defaultValue;
 
@@ -149,7 +226,9 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 			if (currentDefault) hints.push('Ctrl+D to clear');
 			if (hints.length > 0) console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
 			console.log();
-			if (currentDefault) {
+			if (secret) {
+				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault ? '•••••••• (hidden)' : '(empty)'}\x1b[0m`);
+			} else if (currentDefault) {
 				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault}\x1b[0m`);
 			} else {
 				console.log(`\x1b[90mCurrent value: \x1b[2m(empty)\x1b[0m`);
@@ -157,9 +236,53 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 			console.log();
 		};
 
+		// Masked input for secrets: raw-mode reader that echoes bullets, never the value.
+		const startMasked = () => {
+			let value = '';
+			const prefix = `\x1b[32m❯\x1b[0m `;
+			process.stdout.write(prefix);
+			const cleanupMasked = () => {
+				if (process.stdin.isTTY) process.stdin.setRawMode(false);
+				process.stdin.removeListener('keypress', onKey);
+				process.stdin.pause();
+				process.stdout.write('\n');
+			};
+			const onKey = (str: string, key: any) => {
+				if (!key) return;
+				if (key.ctrl && key.name === 'c') { cleanupMasked(); process.exit(130); }
+				if (allowSaveAction && key.ctrl && key.name === 's') { cleanupMasked(); reject(new Error('SAVE_AND_RETURN')); return; }
+				if (allowSaveAction && key.ctrl && key.name === 'left') { cleanupMasked(); reject(new Error('BACK')); return; }
+				if (allowSaveAction && key.ctrl && key.name === 'right') { cleanupMasked(); reject(new Error('FORWARD')); return; }
+				if (key.ctrl && key.name === 'd') { value = ''; process.stdout.write(`\r\x1b[2K${prefix}`); return; }
+				if (key.name === 'return' || key.name === 'enter') {
+					cleanupMasked();
+					resolve(value.trim() || currentDefault);
+					return;
+				}
+				if ((key.name === 'backspace' || key.name === 'delete') && value.length > 0) {
+					value = value.slice(0, -1);
+					process.stdout.write('\b \b');
+					return;
+				}
+				if (str && str.length === 1 && !key.ctrl && !key.meta && str >= ' ') {
+					value += str;
+					process.stdout.write('•');
+				}
+			};
+			if (process.stdin.isTTY) process.stdin.setRawMode(true);
+			process.stdin.resume();
+			readline.emitKeypressEvents(process.stdin);
+			process.stdin.on('keypress', onKey);
+		};
+
 		const startPrompt = () => {
 			render();
+			if (secret && process.stdin.isTTY) { startMasked(); return; }
 			const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+			rl.on('SIGINT', () => {
+				process.stdin.removeListener('keypress', onKeyPress);
+				process.exit(130);
+			});
 
 			const onKeyPress = (str: string, key: any) => {
 				if (!key) return;
@@ -316,7 +439,7 @@ const pausePrompt = async (ms: number = 1500) => {
 const isAdmin = (): boolean => {
 	if (!isWindows) return false;
 	try {
-		execSync('net session', { stdio: 'ignore' });
+		runFile('net', ['session'], { stdio: 'ignore' });
 		return true;
 	} catch {
 		return false;
@@ -325,49 +448,20 @@ const isAdmin = (): boolean => {
 const _isAdmin = isWindows ? isAdmin() : false;
 const _isRoot = !isWindows ? (process.getuid ? process.getuid() === 0 : false) : false;
 
-// ... parsing logic
+// Parsing logic lives in config.ts so the CLI and the daemon always agree.
 const parseEnv = async (): Promise<CloudflareConfig | null> => {
 	try {
 		const envPath = getEnvPath();
 		if (!(await fileExists(envPath))) return null;
-		const text = await fsPromises.readFile(envPath, 'utf8');
-		const lines = text.split('\n');
-		const env: Record<string, string> = {};
-		let hasCddsKey = false;
-		for (const line of lines) {
-			const [key, ...rest] = line.split('=');
-			if (key && rest.length > 0) {
-				const trimmedKey = key.trim().replace(/^export\s+/, '');
-				if (trimmedKey.startsWith('CDDS_')) hasCddsKey = true;
-				env[trimmedKey] = rest.join('=').trim();
-			}
-		}
-		
-		if (!hasCddsKey) return null; // Ignore .env files that don't belong to CDDS
-
-		const apiKey = env.CDDS_API_KEY || '';
-		return {
-			apiKey,
-			apiKeyType: apiKey ? detectApiKeyType(apiKey) : 'token',
-			email: env.CDDS_EMAIL || '',
-			targets: env.CDDS_TARGETS ? env.CDDS_TARGETS.split(',').map(t => t.trim()) : [],
-			zoneId: env.CDDS_ZONE_ID || '',
-			ttl: parseInt(env.CDDS_TTL || '60', 10),
-			checkIntervalMinutes: parseInt(env.CDDS_CHECK_INTERVAL || '5', 10),
-			logs: true,
-			logLevel: (env.CDDS_LOG_LEVEL as any) ?? (env.CDDS_LOGS === 'false' ? 'error' : 'info'),
-			logConsole: env.CDDS_LOG_CONSOLE !== 'false',
-			logFile: env.CDDS_LOG_FILE === 'true' || env.CDDS_ACTION_LOGFILE === 'true' || env.CDDS_IP_LOGFILE === 'true',
-			logEndpoint: env.CDDS_LOG_ENDPOINT && env.CDDS_LOG_ENDPOINT.toLowerCase() !== 'false' ? env.CDDS_LOG_ENDPOINT : false,
-			logEndpointLevel: (env.CDDS_LOG_ENDPOINT_LEVEL as any) || undefined,
-			discordUsername: env.CDDS_DISCORD_USERNAME || 'Cloudflare DDNS',
-			discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT || '**[{level}]** {message}',
-			logFormat: (env.CDDS_LOG_FORMAT as any) ?? 'text',
-			logMaxLines: parseInt(env.CDDS_LOG_MAX_LINES ?? '1000', 10),
-			dryRun: false,
-			ipType: ['ipv4', 'ipv6', 'both'].includes(env.CDDS_IP_TYPE?.toLowerCase() || '') ? env.CDDS_IP_TYPE!.toLowerCase() as any : 'ipv4',
-			proxied: env.CDDS_PROXIED === 'true'
-		};
+		const env = parseEnvText(await fsPromises.readFile(envPath, 'utf8'));
+		if (!Object.keys(env).some((k) => k.startsWith('CDDS_'))) return null; // Ignore .env files that don't belong to CDDS
+		const cfg = buildConfig(env, false);
+		// buildConfig substitutes placeholders for missing keys; for a partial
+		// file the CLI should see the real (possibly empty) values instead.
+		if (!env.CDDS_API_KEY) cfg.apiKey = '';
+		if (!env.CDDS_EMAIL) cfg.email = '';
+		if (!env.CDDS_TARGETS) cfg.targets = [];
+		return cfg;
 	} catch (e) {
 		return null;
 	}
@@ -395,6 +489,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	} catch { }
 
 	let apiKey = existingVars['CDDS_API_KEY'] || initialConfig?.apiKey || '';
+	let apiKeyTypeChoice = (existingVars['CDDS_API_KEY_TYPE'] || 'auto').toLowerCase();
 	let email = existingVars['CDDS_EMAIL'] || initialConfig?.email || '';
 	let targets = existingVars['CDDS_TARGETS'] || initialConfig?.targets.join(', ') || '';
 	let zoneId = existingVars['CDDS_ZONE_ID'] || initialConfig?.zoneId || '';
@@ -424,9 +519,16 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	let masterLogs = logs !== 'error' || logFile !== 'false' ? 'true' : 'false';
 
 	const steps: WizardStep[] = [
-		{ action: async () => { apiKey = await textPrompt('Cloudflare API Key / Token:', apiKey, true); } },
+		{ action: async () => { apiKey = await textPrompt('Cloudflare API Key / Token:', apiKey, true, true); } },
+		{ action: async () => {
+			apiKeyTypeChoice = await selectPrompt('API key type:', [
+				{ label: 'Auto-detect (recommended)', value: 'auto' },
+				{ label: 'Scoped API token', value: 'token' },
+				{ label: 'Global API key (requires email)', value: 'key' }
+			], apiKeyTypeChoice === 'token' ? 1 : (apiKeyTypeChoice === 'key' ? 2 : 0), true);
+		}},
 		{
-			condition: () => detectApiKeyType(apiKey) === 'key',
+			condition: () => resolveApiKeyType(apiKey, apiKeyTypeChoice) === 'key',
 			action: async () => { email = await textPrompt('Cloudflare Email (required for Global API Key):', email, true); },
 			onSkip: () => { email = ''; }
 		},
@@ -467,7 +569,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		{ condition: () => masterLogs === 'true', action: async () => { logConsole = await selectPrompt('Output logs to console?', [{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }], logConsole === 'true' ? 0 : 1, true); } },
 		{ condition: () => masterLogs === 'true', action: async () => { logFile = await selectPrompt('Save logs to a file (cdds.log)?', [{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }], logFile === 'true' ? 0 : 1, true); } },
 		{ condition: () => masterLogs === 'true', action: async () => {
-			logEndpoint = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', logEndpoint === 'false' ? '' : logEndpoint, true);
+			logEndpoint = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', logEndpoint === 'false' ? '' : logEndpoint, true, true);
 			if (!logEndpoint) logEndpoint = 'false';
 		}},
 		{
@@ -536,6 +638,8 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	}
 
 	existingVars['CDDS_API_KEY'] = apiKey;
+	if (apiKeyTypeChoice && apiKeyTypeChoice !== 'auto') existingVars['CDDS_API_KEY_TYPE'] = apiKeyTypeChoice;
+	else delete existingVars['CDDS_API_KEY_TYPE'];
 	if (email) existingVars['CDDS_EMAIL'] = email;
 	else delete existingVars['CDDS_EMAIL'];
 	existingVars['CDDS_TARGETS'] = targets;
@@ -573,6 +677,16 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		existingVars['CDDS_DEBUG'] = debugMode;
 	}
 
+	// Refuse to write a configuration the daemon would reject (e.g. TTL "abc").
+	try {
+		validateConfig(buildConfig(existingVars, false));
+	} catch (e: any) {
+		console.log(`\x1b[31m\nConfiguration is invalid, not saving: ${e.message}\x1b[0m`);
+		console.log(`\x1b[90mFix the value above (re-run the wizard) — your existing configuration file was left unchanged.\x1b[0m`);
+		await selectPrompt('Press Enter to return to main menu', [{ label: 'Return', value: 'menu' }]);
+		return 'menu';
+	}
+
 	let envContent = existingLines.length > 0 ? existingLines.join('\n') + '\n\n' : '';
 	for (const [key, value] of Object.entries(existingVars)) {
 		envContent += `${key}=${value}\n`;
@@ -580,7 +694,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 
 	try {
 		await fsPromises.mkdir(dirname(envPath), { recursive: true });
-		await fsPromises.writeFile(envPath, envContent, "utf8");
+		writeConfigFileAtomic(envPath, envContent);
 		logMessage("Generated .env file via Wizard.");
 		
 		const action = await selectPrompt('Saved .env successfully! What do you want to do now?', [
@@ -602,22 +716,24 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 
 // --- SERVICE MANAGERS ---
 let _pm2Cmd: string | null = null;
+// PM2 is offered only when `pm2` is on PATH. (Probing `npx pm2`/`bunx pm2`
+// downloaded packages and stalled every CLI start, so it was removed.)
 const isPM2Available = (): boolean => {
 	if (_pm2Cmd) return true;
-	try { execSync(isWindows ? 'where pm2' : 'which pm2', { stdio: 'ignore' }); _pm2Cmd = 'pm2'; return true; } catch {}
-	try { execSync('npx pm2 --version', { stdio: 'ignore' }); _pm2Cmd = 'npx pm2'; return true; } catch {}
-	try { execSync('bunx pm2 --version', { stdio: 'ignore' }); _pm2Cmd = 'bunx pm2'; return true; } catch {}
+	try { runFile(isWindows ? 'where' : 'which', ['pm2'], { stdio: 'ignore', timeout: 5000 }); _pm2Cmd = 'pm2'; return true; } catch {}
 	return false;
 };
 
+const runPm2 = (args: string[], options: any = {}) => runFile(_pm2Cmd || 'pm2', args, options);
+
 const isSystemdAvailable = (): boolean => {
 	if (isWindows) return false;
-	try { execSync('systemctl --version', { stdio: 'ignore' }); return true; } catch { return false; }
+	try { runFile('systemctl', ['--version'], { stdio: 'ignore', timeout: 5000 }); return true; } catch { return false; }
 };
 
 const isWindowsAdmin = (): boolean => {
 	if (!isWindows) return false;
-	try { execSync('net session', { stdio: 'ignore' }); return true; } catch { return false; }
+	try { runFile('net', ['session'], { stdio: 'ignore' }); return true; } catch { return false; }
 };
 
 const checkConfigValid = async (): Promise<boolean> => {
@@ -638,7 +754,7 @@ const runSystemdManager = async () => {
 
 	const getSystemdStatus = (): string => {
 		try {
-			const out = execSync(`systemctl show -p LoadState -p ActiveState -p MainPID ${SERVICE_NAME}`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+			const out = runFile('systemctl', ['show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'MainPID', SERVICE_NAME], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).toString();
 			let loadState = '', activeState = '', mainPid = '';
 			for (const line of out.split('\n')) {
 				if (line.startsWith('LoadState=')) loadState = line.split('=')[1];
@@ -673,7 +789,7 @@ const runSystemdManager = async () => {
 			...(notInstalled ? [{ label: `Install & Start Service (Systemd)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
 			...(!notInstalled && isRunning ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []),
 			...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'pause' }] : []),
-			...(!notInstalled && !isRunning ? [{ label: `Start Service${disableMsg}`, value: 'resume', disabled: !isConfigValid }] : []),
+			...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'resume' }] : []),
 			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
 			{ label: 'Refresh Status', value: 'refresh' },
 			{ label: 'Go Back', value: 'back' },
@@ -694,59 +810,77 @@ const runSystemdManager = async () => {
 		}
 
 		try {
-			const cfg = await parseEnv();
-			if (!cfg) throw new Error("No .env file found. Please run the configuration wizard first.");
-			validateConfig(cfg);
+			// Stop/remove/start of an installed service must work without a local
+			// .env (e.g. `sudo cdds` from a directory without one) — only actions
+			// that (re)create the unit from the current config require it.
+			let cfgForInstall: CloudflareConfig | null = null;
+			if (actionRequiresConfig('systemd', action)) {
+				const cfg = await parseEnv();
+				if (!cfg) throw new Error("No .env file found. Please run the configuration wizard first.");
+				validateConfig(cfg);
+				cfgForInstall = cfg;
+			}
 
 			if (action === 'install') {
 				const projectPath = getLogDir();
 				const rt = detectRuntime();
-				const scriptPath = import.meta.url ? new URL(import.meta.url).pathname : process.argv[1];
+				const scriptPath = getScriptPath();
 				const envPath = getEnvPath();
+				const execStart = [...rt.commandTokens, scriptPath, 'start', '--env', envPath].map(systemdQuote).join(' ');
+				const writeDirs = [projectPath];
+				if (typeof cfgForInstall?.logFile === 'string') {
+					const logDirPath = dirname(resolve(projectPath, cfgForInstall.logFile));
+					if (!writeDirs.includes(logDirPath)) writeDirs.push(logDirPath);
+				}
 				const serviceContent = `[Unit]
 Description=Cloudflare Dynamic DNS Service
-After=network.target
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=root
-WorkingDirectory=${projectPath}
-ExecStart=${rt.fullCommand} ${scriptPath} start --env ${envPath}
+WorkingDirectory=${systemdQuote(projectPath)}
+ExecStart=${execStart}
 Restart=on-failure
 RestartSec=10
-Environment="PATH=${process.env.PATH}"
-Environment="CDDS_ENV_PATH=${envPath}"
-Environment="CDDS_SYSTEMD_MODE=true"
+Environment=${systemdQuote(`PATH=${process.env.PATH || ''}`)}
+Environment=${systemdQuote(`CDDS_ENV_PATH=${envPath}`)}
+Environment=${systemdQuote('CDDS_SYSTEMD_MODE=true')}
 StandardOutput=syslog
 StandardError=syslog
 SyslogIdentifier=${SERVICE_NAME}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=${writeDirs.map(systemdQuote).join(' ')}
 
 [Install]
 WantedBy=multi-user.target
 `;
 				await fsPromises.writeFile(`/etc/systemd/system/${SERVICE_NAME}.service`, serviceContent, "utf8");
-				execSync('systemctl daemon-reload');
-				execSync(`systemctl enable ${SERVICE_NAME}`);
-				execSync(`systemctl start ${SERVICE_NAME}`);
+				runFile('systemctl', ['daemon-reload']);
+				runFile('systemctl', ['enable', SERVICE_NAME]);
+				runFile('systemctl', ['start', SERVICE_NAME]);
 				console.log('\x1b[32mSUCCESS: Systemd Service installed and started successfully!\x1b[0m');
 				logMessage(`Systemd: Installed and started ${SERVICE_NAME}.service`);
 			} else if (action === 'pause') {
-				execSync(`systemctl stop ${SERVICE_NAME}`);
+				runFile('systemctl', ['stop', SERVICE_NAME]);
 				console.log('\x1b[32mSUCCESS: Systemd Service stopped.\x1b[0m');
 				logMessage(`Systemd: Stopped ${SERVICE_NAME}`);
 			} else if (action === 'resume') {
-				execSync(`systemctl start ${SERVICE_NAME}`);
+				runFile('systemctl', ['start', SERVICE_NAME]);
 				console.log('\x1b[32mSUCCESS: Systemd Service started.\x1b[0m');
 				logMessage(`Systemd: Started ${SERVICE_NAME}`);
 			} else if (action === 'reload') {
-				execSync(`systemctl restart ${SERVICE_NAME}`);
+				runFile('systemctl', ['restart', SERVICE_NAME]);
 				console.log('\x1b[32mSUCCESS: Systemd Service reloaded successfully with latest .env.\x1b[0m');
 				logMessage(`Systemd: Reloaded ${SERVICE_NAME}`);
 			} else if (action === 'remove') {
-				try { execSync(`systemctl stop ${SERVICE_NAME}`); } catch {}
-				try { execSync(`systemctl disable ${SERVICE_NAME}`); } catch {}
-				try { execSync(`rm /etc/systemd/system/${SERVICE_NAME}.service`); } catch {}
-				try { execSync('systemctl daemon-reload'); } catch {}
+				try { runFile('systemctl', ['stop', SERVICE_NAME]); } catch {}
+				try { runFile('systemctl', ['disable', SERVICE_NAME]); } catch {}
+				try { unlinkSync(`/etc/systemd/system/${SERVICE_NAME}.service`); } catch {}
+				try { runFile('systemctl', ['daemon-reload']); } catch {}
 				console.log('\x1b[32mSUCCESS: Systemd Service completely removed.\x1b[0m');
 				logMessage(`Systemd: Removed ${SERVICE_NAME}`);
 			}
@@ -764,7 +898,7 @@ const runPM2Manager = async () => {
 	interface PM2Process { name: string; pm_id: number; pm2_env: { status: string } }
 	const getPM2Status = (): PM2Process | null => {
 		try {
-			const raw = execSync(`${_pm2Cmd || 'pm2'} jlist`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+			const raw = runPm2(['jlist'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
 			const list: PM2Process[] = JSON.parse(raw);
 			return list.find(p => p.name === PM2_SERVICE_NAME) || null;
 		} catch (e: any) {
@@ -807,7 +941,7 @@ const runPM2Manager = async () => {
 			...(notInstalled && !pm2Error ? [{ label: `Install & Start Service (PM2)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
 			...(!notInstalled && isOnline ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []),
 			...(!notInstalled && isOnline ? [{ label: 'Stop Service', value: 'pause' }] : []),
-			...(!notInstalled && isStopped ? [{ label: `Start Service${disableMsg}`, value: 'resume', disabled: !isConfigValid }] : []),
+			...(!notInstalled && isStopped ? [{ label: 'Start Service', value: 'resume' }] : []),
 			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
 			...(!pm2Error ? [{ label: `Save Services (${_pm2Cmd || 'pm2'} save)`, value: 'save' }] : []),
 			{ label: 'Refresh Status', value: 'refresh' },
@@ -823,48 +957,50 @@ const runPM2Manager = async () => {
 		if (action === 'refresh') continue;
 
 		try {
-			const cfg = await parseEnv();
-			if (!cfg) throw new Error("No .env file found. Please run the configuration wizard first.");
-			validateConfig(cfg);
+			if (actionRequiresConfig('pm2', action)) {
+				const cfg = await parseEnv();
+				if (!cfg) throw new Error("No .env file found. Please run the configuration wizard first.");
+				validateConfig(cfg);
+			}
 
 			const targetName = primary?.name ?? PM2_SERVICE_NAME;
+			// Values go through JSON.stringify so quotes/backslashes in paths can
+			// never break out of the generated JS string literals.
+			const buildPm2Content = (name: string) => {
+				const rt = detectRuntime();
+				const fwd = (p: string) => p.replace(/\\/g, '/');
+				return `module.exports = {\n  apps: [\n    {\n      name: ${JSON.stringify(name)},\n      script: ${JSON.stringify(fwd(getScriptPath()))},\n      args: ${JSON.stringify(`start --env ${fwd(getEnvPath())}`)},\n      interpreter: ${JSON.stringify(fwd(rt.execPath))},\n      interpreter_args: ${JSON.stringify(rt.serviceArgs)},\n      instances: 1,\n      autorestart: true,\n      watch: false,\n      cwd: ${JSON.stringify(fwd(getLogDir()))},\n      max_memory_restart: "100M",\n      env: { NODE_ENV: "production", CDDS_ENV_PATH: ${JSON.stringify(fwd(getEnvPath()))} },\n    },\n  ],\n};\n`;
+			};
 
 			if (action === 'install') {
-				const rt = detectRuntime();
-				const scriptPath = import.meta.url ? new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1') : process.argv[1];
-
-				const pm2Content = `module.exports = {\n  apps: [\n    {\n      name: "${PM2_SERVICE_NAME}",\n      script: "${scriptPath.replace(/\\/g, '/')}",\n      args: "start --env ${getEnvPath().replace(/\\/g, '/')}",\n      interpreter: "${rt.execPath.replace(/\\/g, '/')}",\n      interpreter_args: "${rt.serviceArgs.replace(/\\/g, '/')}",\n      instances: 1,\n      autorestart: true,\n      watch: false,\n      cwd: "${getLogDir().replace(/\\/g, '/')}",\n      max_memory_restart: "100M",\n      env: { NODE_ENV: "production", CDDS_ENV_PATH: "${getEnvPath().replace(/\\/g, '/')}" },\n    },\n  ],\n};\n`;
 				const pm2ConfigPath = resolve(getLogDir(), 'pm2.config.cjs');
-				await fsPromises.writeFile(pm2ConfigPath, pm2Content, "utf8");
-				execSync(`${_pm2Cmd || 'pm2'} start "${pm2ConfigPath}"`);
-				execSync(`${_pm2Cmd || 'pm2'} save`);
+				await fsPromises.writeFile(pm2ConfigPath, buildPm2Content(PM2_SERVICE_NAME), "utf8");
+				runPm2(['start', pm2ConfigPath]);
+				runPm2(['save']);
 				console.log('\x1b[32mSUCCESS: PM2 Service installed and started successfully!\x1b[0m');
 				logMessage(`PM2: Installed and started ${PM2_SERVICE_NAME}`);
 			} else if (action === 'reload') {
-				const rt = detectRuntime();
-				const scriptPath = import.meta.url ? new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1') : process.argv[1];
-				const pm2Content = `module.exports = {\n  apps: [\n    {\n      name: "${targetName}",\n      script: "${scriptPath.replace(/\\/g, '/')}",\n      args: "start --env ${getEnvPath().replace(/\\/g, '/')}",\n      interpreter: "${rt.execPath.replace(/\\/g, '/')}",\n      interpreter_args: "${rt.serviceArgs.replace(/\\/g, '/')}",\n      instances: 1,\n      autorestart: true,\n      watch: false,\n      cwd: "${getLogDir().replace(/\\/g, '/')}",\n      max_memory_restart: "100M",\n      env: { NODE_ENV: "production", CDDS_ENV_PATH: "${getEnvPath().replace(/\\/g, '/')}" },\n    },\n  ],\n};\n`;
 				const pm2ConfigPath = resolve(getLogDir(), 'pm2.config.cjs');
-				await fsPromises.writeFile(pm2ConfigPath, pm2Content, "utf8");
-				execSync(`${_pm2Cmd || 'pm2'} start "${pm2ConfigPath}"`);
-				execSync(`${_pm2Cmd || 'pm2'} save`);
+				await fsPromises.writeFile(pm2ConfigPath, buildPm2Content(targetName), "utf8");
+				runPm2(['startOrReload', pm2ConfigPath]);
+				runPm2(['save']);
 				console.log('\x1b[32mSUCCESS: PM2 Service restarted and updated with latest config.\x1b[0m');
 				logMessage(`PM2: Reloaded ${targetName}`);
 			} else if (action === 'pause') {
-				execSync(`${_pm2Cmd || 'pm2'} stop "${targetName}"`);
+				runPm2(['stop', targetName]);
 				console.log('\x1b[32mSUCCESS: PM2 Service stopped.\x1b[0m');
 				logMessage(`PM2: Stopped ${targetName}`);
 			} else if (action === 'resume') {
-				execSync(`${_pm2Cmd || 'pm2'} start "${targetName}"`);
+				runPm2(['start', targetName]);
 				console.log('\x1b[32mSUCCESS: PM2 Service started.\x1b[0m');
 				logMessage(`PM2: Started ${targetName}`);
 			} else if (action === 'save') {
-				execSync(`${_pm2Cmd || 'pm2'} save`);
+				runPm2(['save']);
 				console.log('\x1b[32mSUCCESS: PM2 Services saved (will restore on boot if pm2 startup is configured).\x1b[0m');
 				logMessage(`PM2: Saved process list`);
 			} else if (action === 'remove') {
-				execSync(`${_pm2Cmd || 'pm2'} delete "${targetName}"`);
-				execSync(`${_pm2Cmd || 'pm2'} save`);
+				runPm2(['delete', targetName]);
+				runPm2(['save']);
 				console.log('\x1b[32mSUCCESS: PM2 Service removed.\x1b[0m');
 				logMessage(`PM2: Removed ${targetName}`);
 			}
@@ -885,7 +1021,7 @@ const runTaskSchedulerManager = async () => {
 
 		let taskStatus = 'Unknown';
 		try {
-			const out = execSync(`schtasks /query /tn "${TASK_NAME}" /fo LIST`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+			const out = runFile('schtasks', ['/query', '/tn', TASK_NAME, '/fo', 'LIST'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString();
 			const statusMatch = out.match(/Status:\s+(.+)/i);
 			taskStatus = statusMatch ? statusMatch[1].trim() : 'Unknown';
 		} catch {
@@ -895,9 +1031,9 @@ const runTaskSchedulerManager = async () => {
 		const notInstalled = taskStatus === 'Not Installed';
 		const items = [
 			...(notInstalled ? [{ label: `Install & Start Service (Task Scheduler)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
-			...(!notInstalled ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []),
+			...(!notInstalled ? [{ label: 'Reload (restart with latest config)', value: 'reload' }] : []),
 			...(!notInstalled && taskStatus !== 'Disabled' ? [{ label: 'Stop Service', value: 'pause' }] : []),
-			...(!notInstalled && taskStatus !== 'Running' && taskStatus !== 'Ready' ? [{ label: `Start Service${disableMsg}`, value: 'resume', disabled: !isConfigValid }] : []),
+			...(!notInstalled && taskStatus !== 'Running' && taskStatus !== 'Ready' ? [{ label: 'Start Service', value: 'resume' }] : []),
 			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
 			{ label: 'Refresh Status', value: 'refresh' },
 			{ label: 'Go Back', value: 'back' },
@@ -916,17 +1052,16 @@ const runTaskSchedulerManager = async () => {
 		}
 
 		try {
-			const cfg = await parseEnv();
-			if (!cfg) throw new Error('No .env file found. Please run the configuration wizard first.');
-			validateConfig(cfg);
+			if (actionRequiresConfig('taskscheduler', action)) {
+				const cfg = await parseEnv();
+				if (!cfg) throw new Error('No .env file found. Please run the configuration wizard first.');
+				validateConfig(cfg);
+			}
 
 			if (action === 'install') {
 					const rt = detectRuntime();
 					const execPath = rt.execPath.replace(/\//g, '\\');
-					const scriptPath = (import.meta.url
-						? new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
-						: process.argv[1]
-					).replace(/\//g, '\\');
+					const scriptPath = getScriptPath().replace(/\//g, '\\');
 					const workDir = getLogDir().replace(/\//g, '\\');
 					const envPath = getEnvPath().replace(/\//g, '\\');
 
@@ -981,9 +1116,9 @@ const runTaskSchedulerManager = async () => {
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>${execPath}</Command>
-      <Arguments>${argsPrefix}"${scriptPath}" start --env "${envPath}"</Arguments>
-      <WorkingDirectory>${workDir}</WorkingDirectory>
+      <Command>${xmlEscape(execPath)}</Command>
+      <Arguments>${argsPrefix}"${xmlEscape(scriptPath)}" start --env "${xmlEscape(envPath)}"</Arguments>
+      <WorkingDirectory>${xmlEscape(workDir)}</WorkingDirectory>
     </Exec>
   </Actions>
 </Task>`;
@@ -994,30 +1129,30 @@ const runTaskSchedulerManager = async () => {
 					const xmlUtf16 = Buffer.from(taskXml, 'utf16le');
 					writeFileSync(tmpXml, Buffer.concat([bom, xmlUtf16]));
 
-					execSync(`schtasks /create /tn "${TASK_NAME}" /xml "${tmpXml}" /f`);
+					runFile('schtasks', ['/create', '/tn', TASK_NAME, '/xml', tmpXml, '/f']);
 					try { unlinkSync(tmpXml); } catch {}
-					execSync(`schtasks /run /tn "${TASK_NAME}"`);
+					runFile('schtasks', ['/run', '/tn', TASK_NAME]);
 					console.log('\x1b[32mSUCCESS: Task installed and started successfully!\x1b[0m');
 					logMessage(`TaskScheduler: Installed ${TASK_NAME} task`);
 			} else if (action === 'pause') {
-				try { execSync(`schtasks /end /tn "${TASK_NAME}"`); } catch { }
-				execSync(`schtasks /change /tn "${TASK_NAME}" /disable`);
+				try { runFile('schtasks', ['/end', '/tn', TASK_NAME]); } catch { }
+				runFile('schtasks', ['/change', '/tn', TASK_NAME, '/disable']);
 				console.log('\x1b[32mSUCCESS: Task stopped and disabled.\x1b[0m');
 				logMessage('TaskScheduler: Stopped CDDS-DynamicDNS task');
 			} else if (action === 'resume') {
-				execSync(`schtasks /change /tn "${TASK_NAME}" /enable`);
-				execSync(`schtasks /run /tn "${TASK_NAME}"`);
+				runFile('schtasks', ['/change', '/tn', TASK_NAME, '/enable']);
+				runFile('schtasks', ['/run', '/tn', TASK_NAME]);
 				console.log('\x1b[32mSUCCESS: Task re-enabled and running.\x1b[0m');
 				logMessage('TaskScheduler: Resumed CDDS-DynamicDNS task');
 			} else if (action === 'reload') {
-				execSync(`schtasks /change /tn "${TASK_NAME}" /enable`);
-				try { execSync(`schtasks /end /tn "${TASK_NAME}"`); } catch { }
-				execSync(`schtasks /run /tn "${TASK_NAME}"`);
+				runFile('schtasks', ['/change', '/tn', TASK_NAME, '/enable']);
+				try { runFile('schtasks', ['/end', '/tn', TASK_NAME]); } catch { }
+				runFile('schtasks', ['/run', '/tn', TASK_NAME]);
 				console.log('\x1b[32mSUCCESS: Task reloaded successfully with latest config.\x1b[0m');
 				logMessage('TaskScheduler: Reloaded CDDS-DynamicDNS task');
 			} else if (action === 'remove') {
-				try { execSync(`schtasks /end /tn "${TASK_NAME}"`); } catch { }
-				execSync(`schtasks /delete /tn "${TASK_NAME}" /f`);
+				try { runFile('schtasks', ['/end', '/tn', TASK_NAME]); } catch { }
+				runFile('schtasks', ['/delete', '/tn', TASK_NAME, '/f']);
 				console.log('\x1b[32mSUCCESS: Task completely removed.\x1b[0m');
 				logMessage('TaskScheduler: Removed CDDS-DynamicDNS task');
 			}
@@ -1039,7 +1174,7 @@ const runLaunchdManager = async () => {
 
 	const getLaunchdStatus = (): string => {
 		try {
-			const out = execSync(`launchctl list ${LAUNCHD_LABEL} 2>/dev/null`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+			const out = runFile('launchctl', ['list', LAUNCHD_LABEL], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
 			const pidMatch = out.match(/"PID"\s*=\s*(\d+)/);
 			if (pidMatch) return `Running (PID: ${pidMatch[1]})`;
 			const statusMatch = out.match(/"LastExitStatus"\s*=\s*(\d+)/);
@@ -1065,7 +1200,7 @@ const runLaunchdManager = async () => {
 			...(notInstalled ? [{ label: `Install & Start Service (LaunchDaemon)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
 			...(!notInstalled && isRunning ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []),
 			...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'stop' }] : []),
-			...(!notInstalled && !isRunning ? [{ label: `Start Service${disableMsg}`, value: 'start', disabled: !isConfigValid }] : []),
+			...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'start' }] : []),
 			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
 			{ label: 'Refresh Status', value: 'refresh' },
 			{ label: 'Go Back', value: 'back' },
@@ -1086,115 +1221,86 @@ const runLaunchdManager = async () => {
 		}
 
 		try {
-			const cfg = await parseEnv();
-			if (!cfg) throw new Error('No .env file found. Please run the configuration wizard first.');
-			validateConfig(cfg);
+			if (actionRequiresConfig('launchd', action)) {
+				const cfg = await parseEnv();
+				if (!cfg) throw new Error('No .env file found. Please run the configuration wizard first.');
+				validateConfig(cfg);
+			}
 
 			const rt = detectRuntime();
-			const scriptPath = import.meta.url
-				? new URL(import.meta.url).pathname
-				: process.argv[1];
+			const scriptPath = getScriptPath();
 			const workDir = getLogDir();
 			const envPath = getEnvPath();
+			const launchctlLoad = (): string => {
+				const out = runFile('launchctl', ['load', '-w', plistPath], { encoding: 'utf8' }).toString();
+				if (out.toLowerCase().includes('failed') || out.toLowerCase().includes('error')) throw new Error(out.trim());
+				return out;
+			};
+			const launchctlUnload = (): string => {
+				const out = runFile('launchctl', ['unload', plistPath], { encoding: 'utf8' }).toString();
+				if (out.toLowerCase().includes('failed') || out.toLowerCase().includes('error')) throw new Error(out.trim());
+				return out;
+			};
 
-			if (action === 'install') {
-				// Ensure LaunchDaemons dir exists
-				await fsPromises.mkdir(systemLaunchDaemonsDir, { recursive: true });
-
-				const commandParts = rt.fullCommand.split(' ').map(part => `<string>${part}</string>`).join('\n    ');
-
-				const plistContent = `<?xml version="1.0" encoding="UTF-8"?>
+			const buildPlist = () => {
+				const commandParts = rt.commandTokens.map(part => `<string>${xmlEscape(part)}</string>`).join('\n    ');
+				return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>${LAUNCHD_LABEL}</string>
+  <string>${xmlEscape(LAUNCHD_LABEL)}</string>
   <key>ProgramArguments</key>
   <array>
     ${commandParts}
-    <string>${scriptPath}</string>
+    <string>${xmlEscape(scriptPath)}</string>
     <string>start</string>
     <string>--env</string>
-    <string>${envPath}</string>
+    <string>${xmlEscape(envPath)}</string>
   </array>
   <key>WorkingDirectory</key>
-  <string>${workDir}</string>
+  <string>${xmlEscape(workDir)}</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>CDDS_ENV_PATH</key>
-    <string>${envPath}</string>
+    <string>${xmlEscape(envPath)}</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>StandardOutPath</key>
-  <string>${workDir}/cdds-stdout.log</string>
+  <string>${xmlEscape(workDir)}/cdds-stdout.log</string>
   <key>StandardErrorPath</key>
-  <string>${workDir}/cdds-stderr.log</string>
+  <string>${xmlEscape(workDir)}/cdds-stderr.log</string>
 </dict>
 </plist>`;
-				await fsPromises.writeFile(plistPath, plistContent, 'utf8');
-				const out = execSync(`launchctl load -w "${plistPath}" 2>&1`, { encoding: 'utf8' });
-				if (out.toLowerCase().includes('failed') || out.toLowerCase().includes('error')) throw new Error(out.trim());
+			};
+
+			if (action === 'install') {
+				await fsPromises.mkdir(systemLaunchDaemonsDir, { recursive: true });
+				await fsPromises.writeFile(plistPath, buildPlist(), 'utf8');
+				launchctlLoad();
 				console.log(`\x1b[32mSUCCESS: LaunchDaemon installed and started!\x1b[0m`);
 				console.log(`\x1b[90mPlist: ${plistPath}\x1b[0m`);
 				logMessage(`Launchd: Installed and started ${LAUNCHD_LABEL}`);
 			} else if (action === 'reload') {
-				// Regenerate plist and reload
 				await fsPromises.mkdir(systemLaunchDaemonsDir, { recursive: true });
-
-				const commandParts = rt.fullCommand.split(' ').map(part => `<string>${part}</string>`).join('\n    ');
-
-				const plistContent = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>${LAUNCHD_LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-    ${commandParts}
-    <string>${scriptPath}</string>
-    <string>start</string>
-    <string>--env</string>
-    <string>${envPath}</string>
-  </array>
-  <key>WorkingDirectory</key>
-  <string>${workDir}</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>CDDS_ENV_PATH</key>
-    <string>${envPath}</string>
-  </dict>
-  <key>RunAtLoad</key>
-  <true/>
-  <key>KeepAlive</key>
-  <true/>
-  <key>StandardOutPath</key>
-  <string>${workDir}/cdds-stdout.log</string>
-  <key>StandardErrorPath</key>
-  <string>${workDir}/cdds-stderr.log</string>
-</dict>
-</plist>`;
-				await fsPromises.writeFile(plistPath, plistContent, 'utf8');
-				try { execSync(`launchctl unload "${plistPath}" 2>/dev/null`); } catch {}
-				const out = execSync(`launchctl load -w "${plistPath}" 2>&1`, { encoding: 'utf8' });
-				if (out.toLowerCase().includes('failed') || out.toLowerCase().includes('error')) throw new Error(out.trim());
+				await fsPromises.writeFile(plistPath, buildPlist(), 'utf8');
+				try { runFile('launchctl', ['unload', plistPath], { stdio: 'ignore' }); } catch {}
+				launchctlLoad();
 				console.log('\x1b[32mSUCCESS: LaunchDaemon reloaded with latest config.\x1b[0m');
 				logMessage(`Launchd: Reloaded ${LAUNCHD_LABEL}`);
 			} else if (action === 'stop') {
-				const out = execSync(`launchctl unload "${plistPath}" 2>&1`, { encoding: 'utf8' });
-				if (out.toLowerCase().includes('failed') || out.toLowerCase().includes('error')) throw new Error(out.trim());
+				launchctlUnload();
 				console.log('\x1b[32mSUCCESS: LaunchDaemon stopped.\x1b[0m');
 				logMessage(`Launchd: Stopped ${LAUNCHD_LABEL}`);
 			} else if (action === 'start') {
-				const out = execSync(`launchctl load -w "${plistPath}" 2>&1`, { encoding: 'utf8' });
-				if (out.toLowerCase().includes('failed') || out.toLowerCase().includes('error')) throw new Error(out.trim());
+				launchctlLoad();
 				console.log('\x1b[32mSUCCESS: LaunchDaemon started.\x1b[0m');
 				logMessage(`Launchd: Started ${LAUNCHD_LABEL}`);
 			} else if (action === 'remove') {
-				try { execSync(`launchctl unload "${plistPath}" 2>/dev/null`); } catch {}
+				try { runFile('launchctl', ['unload', plistPath], { stdio: 'ignore' }); } catch {}
 				try { await fsPromises.unlink(plistPath); } catch {}
 				console.log('\x1b[32mSUCCESS: LaunchDaemon stopped and plist removed.\x1b[0m');
 				logMessage(`Launchd: Removed ${LAUNCHD_LABEL}`);
@@ -1205,6 +1311,39 @@ const runLaunchdManager = async () => {
 		await pausePrompt();
 	}
 };
+
+/** Spawn the built-in daemon detached and hidden; returns its PID. */
+export function spawnDaemonProcess(): number {
+	const rt = detectRuntime();
+	const args = [...rt.commandTokens.slice(1), getScriptPath(), 'start'];
+	if (process.env.CDDS_ENV_PATH) args.push('--env', getEnvPath());
+	const child = spawn(rt.commandTokens[0], args, {
+		detached: true,
+		windowsHide: true,
+		stdio: ['ignore', 'ignore', 'ignore'],
+		env: { ...process.env },
+	});
+	child.unref();
+	if (!child.pid) throw new Error('Failed to spawn daemon process.');
+	return child.pid;
+}
+
+async function waitForProcessExit(pid: number, timeoutMs = 3000): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		try { process.kill(pid, 0); } catch { return true; }
+		await new Promise((r) => setTimeout(r, 100));
+	}
+	return false;
+}
+
+/** SIGTERM a verified CDDS process and wait for it to actually exit. */
+async function stopProcess(pid: number): Promise<void> {
+	process.kill(pid, 'SIGTERM');
+	if (!(await waitForProcessExit(pid))) {
+		throw new Error(`Process ${pid} did not exit within 3s after SIGTERM.`);
+	}
+}
 
 const runDaemonManager = async () => {
 	while (true) {
@@ -1220,22 +1359,25 @@ const runDaemonManager = async () => {
 			if (await fileExists(getPidFile())) {
 				const stored = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
 				if (stored && !isNaN(stored)) {
+					let exists = false;
+					let eperm = false;
 					try {
 						process.kill(stored, 0);
+						exists = true;
+					} catch (e: any) {
+						if (e.code === 'EPERM') { exists = true; eperm = true; }
+					}
+					// A recycled PID of an unrelated process must not count as our daemon.
+					if (exists && pidLooksLikeCdds(readCmdline(stored))) {
 						pid = stored;
 						running = true;
-					} catch (e: any) {
-						if (e.code === 'EPERM') {
-							pid = stored;
-							running = true;
-							requiresElevated = true;
-						} else {
-							try {
-								await fsPromises.writeFile(getPidFile(), '', "utf8");
-							} catch (writeErr: any) {
-								if (writeErr.code === 'EACCES' || writeErr.code === 'EPERM') {
-									staleProtected = true;
-								}
+						requiresElevated = eperm;
+					} else {
+						try {
+							await fsPromises.writeFile(getPidFile(), '', "utf8");
+						} catch (writeErr: any) {
+							if (writeErr.code === 'EACCES' || writeErr.code === 'EPERM') {
+								staleProtected = true;
 							}
 						}
 					}
@@ -1277,31 +1419,13 @@ const runDaemonManager = async () => {
 				if (!cfg) throw new Error('No .env file found. Run the configuration wizard first.');
 				validateConfig(cfg);
 
-				const bunExec = process.execPath;
-				const scriptPath = import.meta.url ? new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1') : process.argv[1];
-				
-				let childPid: number;
-				if (isWindows) {
-					// Use PowerShell to completely detach and hide the window on Windows, avoiding Windows Terminal tab switching
-					const psCmd = `(Start-Process -FilePath '${bunExec}' -ArgumentList '"${scriptPath}"', 'start' -WindowStyle Hidden -PassThru).Id`;
-					const out = execSync(`powershell -NoProfile -Command "${psCmd}"`, { encoding: 'utf8' });
-					childPid = parseInt(out.trim(), 10);
-				} else {
-					const child = spawn(bunExec, [scriptPath, 'start'], {
-						detached: true,
-						stdio: ['ignore', 'ignore', 'ignore'],
-						env: { ...process.env },
-					});
-					child.unref();
-					childPid = child.pid!;
-				}
-				
+				const childPid = spawnDaemonProcess();
 				await fsPromises.writeFile(getPidFile(), childPid.toString(), "utf8");
 				logMessage(`Daemon: Started (PID: ${childPid})`);
 				console.log(`\x1b[32mSUCCESS: Daemon started! (PID: ${childPid})\x1b[0m`);
 			} else if (action === 'stop') {
 				if (!running || !pid) throw new Error('Daemon is not running.');
-				process.kill(pid, 'SIGTERM');
+				await stopProcess(pid);
 				await fsPromises.writeFile(getPidFile(), '', "utf8");
 				logMessage(`Daemon: Stopped (PID: ${pid})`);
 				console.log(`\x1b[32mSUCCESS: Daemon stopped (PID: ${pid}).\x1b[0m`);
@@ -1311,29 +1435,8 @@ const runDaemonManager = async () => {
 				if (!cfg) throw new Error('No .env file found. Run the configuration wizard first.');
 				validateConfig(cfg);
 
-				// Stop the old process
-				process.kill(pid, 'SIGTERM');
-				await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-
-				// Start fresh with latest config
-				const bunExec = process.execPath;
-				const scriptPath = import.meta.url ? new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1') : process.argv[1];
-				
-				let childPid: number;
-				if (isWindows) {
-					const psCmd = `(Start-Process -FilePath '${bunExec}' -ArgumentList '"${scriptPath}"', 'start' -WindowStyle Hidden -PassThru).Id`;
-					const out = execSync(`powershell -NoProfile -Command "${psCmd}"`, { encoding: 'utf8' });
-					childPid = parseInt(out.trim(), 10);
-				} else {
-					const child = spawn(bunExec, [scriptPath, 'start'], {
-						detached: true,
-						stdio: ['ignore', 'ignore', 'ignore'],
-						env: { ...process.env },
-					});
-					child.unref();
-					childPid = child.pid!;
-				}
-				
+				await stopProcess(pid);
+				const childPid = spawnDaemonProcess();
 				await fsPromises.writeFile(getPidFile(), childPid.toString(), "utf8");
 				logMessage(`Daemon: Reloaded (old PID: ${pid}, new PID: ${childPid})`);
 				console.log(`\x1b[32mSUCCESS: Daemon reloaded! (old PID: ${pid} → new PID: ${childPid})\x1b[0m`);
@@ -1355,21 +1458,12 @@ const checkForUpdates = async () => {
 	console.log('\x1b[34m\x1b[1m--- CDDS UPDATER ---\x1b[0m\n');
 	console.log("Checking for updates...");
 	try {
-		let currentVersion = '1.0.0';
-		try {
-			let pkgPath = new URL('../package.json', import.meta.url);
-			let fileContent = '';
-			try {
-				fileContent = await fsPromises.readFile(pkgPath, 'utf8');
-			} catch {
-				pkgPath = new URL('./package.json', import.meta.url);
-				fileContent = await fsPromises.readFile(pkgPath, 'utf8');
-			}
-			const pkg = JSON.parse(fileContent);
-			currentVersion = pkg.version;
-		} catch (e) {}
+		const currentVersion = await getPackageVersion();
 
-		const response = await fetch('https://registry.npmjs.org/cloudflare-dynamic-dns-service/latest');
+		const registryController = new AbortController();
+		const registryTimer = setTimeout(() => registryController.abort(), 10000);
+		const response = await fetch('https://registry.npmjs.org/cloudflare-dynamic-dns-service/latest', { signal: registryController.signal })
+			.finally(() => clearTimeout(registryTimer));
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
 		const latestData = await response.json() as any;
 		const latestVersion = latestData.version;
@@ -1401,10 +1495,10 @@ const checkForUpdates = async () => {
 		// Fallback check: if NPM is selected but not installed, try to use Bun if available
 		if (pmName === 'NPM') {
 			try {
-				execSync(isWindows ? 'where npm' : 'which npm', { stdio: 'ignore' });
+				runFile(isWindows ? 'where' : 'which', ['npm'], { stdio: 'ignore' });
 			} catch {
 				try {
-					execSync(isWindows ? 'where bun' : 'which bun', { stdio: 'ignore' });
+					runFile(isWindows ? 'where' : 'which', ['bun'], { stdio: 'ignore' });
 					pmName = 'Bun';
 					installCmd = `bun add -g cloudflare-dynamic-dns-service@${latestVersion}`;
 				} catch {}
@@ -1425,26 +1519,28 @@ const checkForUpdates = async () => {
 		}
 
 		console.log(`\nRunning: ${installCmd}`);
-		execSync(installCmd, { stdio: 'inherit' });
+		const [installBin, ...installArgs] = installCmd.split(' ');
+		runFile(installBin, installArgs, { stdio: 'inherit', timeout: 0 });
 		console.log(`\n\x1b[32mSuccessfully upgraded to v${latestVersion}!\x1b[0m`);
 
 		// --- Detect running services (split by permission access) ---
-		type RunningService = { label: string; restart: () => void };
+		type RunningService = { label: string; restart: () => void | Promise<void> };
 		const restartable: RunningService[] = [];  // user has permission
 		const locked: string[] = [];               // running but no permission
 
-		// Built-in Daemon — always restartable (owned by current user)
+		// Built-in Daemon — restart means stop the old process AND spawn a new one.
 		try {
 			if (await fileExists(getPidFile())) {
 				const pid = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
-				if (pid && !isNaN(pid)) {
-					try {
-						process.kill(pid, 0);
-						restartable.push({
-							label: 'Built-in Daemon',
-							restart: () => { process.kill(pid, 'SIGTERM'); }
-						});
-					} catch (err: any) { debugLog(`Built-in daemon kill test failed: ${err.message}`); }
+				if (pid && !isNaN(pid) && isCddsProcess(pid)) {
+					restartable.push({
+						label: 'Built-in Daemon',
+						restart: async () => {
+							await stopProcess(pid);
+							const newPid = spawnDaemonProcess();
+							await fsPromises.writeFile(getPidFile(), newPid.toString(), "utf8");
+						}
+					});
 				}
 			}
 		} catch (err: any) { debugLog(`Built-in daemon check failed: ${err.message}`); }
@@ -1453,13 +1549,13 @@ const checkForUpdates = async () => {
 		if (isPM2Available()) {
 			try {
 				const PM2_SVC = 'Cloudflare-Dynamic-DNS-Service';
-				const raw = execSync(`${_pm2Cmd || 'pm2'} jlist`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] });
+				const raw = runPm2(['jlist'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
 				const list = JSON.parse(raw) as any[];
 				const cddsProc = list.find((p: any) => p.name === PM2_SVC && p.pm2_env?.status === 'online');
 				if (cddsProc) {
 					restartable.push({
 						label: 'PM2 Service',
-						restart: () => { execSync(`${_pm2Cmd || 'pm2'} restart "${PM2_SVC}"`, { stdio: 'ignore' }); }
+						restart: () => { runPm2(['restart', PM2_SVC], { stdio: 'ignore' }); }
 					});
 				}
 			} catch (err: any) { debugLog(`PM2 check failed: ${err.message}`); }
@@ -1469,12 +1565,12 @@ const checkForUpdates = async () => {
 		if (isSystemdAvailable()) {
 			try {
 				const SYSTEMD_SVC = 'cloudflare-dynamic-dns-service';
-				const out = execSync(`systemctl is-active ${SYSTEMD_SVC} 2>/dev/null`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();
+				const out = runFile('systemctl', ['is-active', SYSTEMD_SVC], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString().trim();
 				if (out === 'active') {
 					if (_isRoot) {
 						restartable.push({
 							label: 'Systemd Service',
-							restart: () => { execSync(`systemctl restart ${SYSTEMD_SVC}`, { stdio: 'inherit' }); }
+							restart: () => { runFile('systemctl', ['restart', SYSTEMD_SVC], { stdio: 'inherit' }); }
 						});
 					} else {
 						locked.push('Systemd Service (requires root)');
@@ -1486,14 +1582,14 @@ const checkForUpdates = async () => {
 		// Windows Task Scheduler
 		if (isWindows) {
 			try {
-				const out = execSync(`schtasks /query /tn "${TASK_NAME}" /fo LIST`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+				const out = runFile('schtasks', ['/query', '/tn', TASK_NAME, '/fo', 'LIST'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString();
 				if (out.includes('Running') || out.includes('Ready')) {
 					if (_isAdmin) {
 						restartable.push({
 							label: 'Windows Task Scheduler',
 							restart: () => {
-								try { execSync(`schtasks /end /tn "${TASK_NAME}"`, { stdio: 'ignore' }); } catch { }
-								execSync(`schtasks /run /tn "${TASK_NAME}"`, { stdio: 'ignore' });
+								try { runFile('schtasks', ['/end', '/tn', TASK_NAME], { stdio: 'ignore' }); } catch { }
+								runFile('schtasks', ['/run', '/tn', TASK_NAME], { stdio: 'ignore' });
 							}
 						});
 					} else {
@@ -1507,14 +1603,14 @@ const checkForUpdates = async () => {
 		if (process.platform === 'darwin') {
 			const LAUNCHD_LBL = 'com.cdds.cloudflare-dynamic-dns-service';
 			try {
-				const out = execSync(`launchctl list ${LAUNCHD_LBL} 2>/dev/null`, { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
+				const out = runFile('launchctl', ['list', LAUNCHD_LBL], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
 				if (out.includes('"PID"')) {
 					if (_isRoot) {
 						restartable.push({
 							label: 'Launchd Service (macOS)',
 							restart: () => {
-								try { execSync(`launchctl stop ${LAUNCHD_LBL}`, { stdio: 'ignore' }); } catch { }
-								execSync(`launchctl start ${LAUNCHD_LBL}`, { stdio: 'ignore' });
+								try { runFile('launchctl', ['stop', LAUNCHD_LBL], { stdio: 'ignore' }); } catch { }
+								runFile('launchctl', ['start', LAUNCHD_LBL], { stdio: 'ignore' });
 							}
 						});
 					} else {
@@ -1546,7 +1642,7 @@ const checkForUpdates = async () => {
 					for (const svc of restartable) {
 						try {
 							console.log(`Restarting ${svc.label}...`);
-							svc.restart();
+							await svc.restart();
 							console.log(`\x1b[32m✓ ${svc.label} restarted.\x1b[0m`);
 						} catch (e: any) {
 							console.log(`\x1b[31m✗ Failed to restart ${svc.label}: ${e.message}\x1b[0m`);
@@ -1632,33 +1728,25 @@ const main = async () => {
 			return null;
 		})();
 
+		if (existingPid && !isNaN(existingPid) && isCddsProcess(existingPid)) {
+			console.error(`CDDS daemon is already running (PID: ${existingPid}). Use 'cdds stop' first.`);
+			process.exit(1);
+		}
 		if (existingPid) {
-			try {
-				process.kill(existingPid, 0);
-				console.error(`CDDS daemon is already running (PID: ${existingPid}). Use 'cdds stop' first.`);
-				process.exit(1);
-			} catch {
-				await fsPromises.writeFile(getPidFile(), '', "utf8");
-			}
+			// Stale or recycled PID — clear it before starting fresh.
+			try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
 		}
 
-		const bunExec = process.execPath;
-		const scriptPath = import.meta.url ? new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1') : process.argv[1];
-
-		let pid: number;
-		if (isWindows) {
-			const psCmd = `(Start-Process -FilePath '${bunExec}' -ArgumentList '"${scriptPath}"', 'start' -WindowStyle Hidden -PassThru).Id`;
-			const out = execSync(`powershell -NoProfile -Command "${psCmd}"`, { encoding: 'utf8' });
-			pid = parseInt(out.trim(), 10);
-		} else {
-			const child = spawn(bunExec, [scriptPath, 'start'], {
-				detached: true,
-				stdio: ['ignore', 'ignore', 'ignore'],
-				env: { ...process.env },
-			});
-			child.unref();
-			pid = child.pid!;
+		// Validate before spawning so we never report success for a daemon that dies instantly on bad config.
+		// Uses the effective config (shell env + .env file), so env-only setups still work.
+		try {
+			validateConfig(getConfig());
+		} catch (e: any) {
+			console.error(`Cannot start daemon: ${e.message}`);
+			process.exit(1);
 		}
+
+		const pid = spawnDaemonProcess();
 
 		await fsPromises.writeFile(getPidFile(), pid.toString(), "utf8");
 
@@ -1677,7 +1765,15 @@ const main = async () => {
 				console.error("Invalid PID file. Try removing cdds.pid manually.");
 				process.exit(1);
 			}
-			process.kill(pid, 'SIGTERM');
+			// Never signal a recycled PID that no longer belongs to CDDS.
+			// (EPERM/ESRCH propagate to the handler below.)
+			process.kill(pid, 0);
+			if (!pidLooksLikeCdds(readCmdline(pid))) {
+				console.log(`PID ${pid} from the PID file is not a CDDS process (recycled PID) — refusing to kill it. Stale PID file cleaned.`);
+				await fsPromises.writeFile(getPidFile(), '', "utf8");
+				return;
+			}
+			await stopProcess(pid);
 			await fsPromises.writeFile(getPidFile(), '', "utf8");
 			console.log(`CDDS daemon stopped (PID: ${pid}).`);
 		} catch (err: any) {
@@ -1711,7 +1807,12 @@ const main = async () => {
 			}
 			try {
 				process.kill(pid, 0);
-				console.log(`CDDS daemon: RUNNING (PID: ${pid})`);
+				if (!pidLooksLikeCdds(readCmdline(pid))) {
+					console.log(`CDDS daemon: NOT running (stale/recycled PID: ${pid}).`);
+					try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+				} else {
+					console.log(`CDDS daemon: RUNNING (PID: ${pid})`);
+				}
 			} catch (err: any) {
 				if (err.code === 'EPERM') {
 					console.log(`CDDS daemon: RUNNING (PID: ${pid}) [Requires Sudo to manage]`);
@@ -1726,20 +1827,7 @@ const main = async () => {
 		}
 		return;
 	} else if (command === 'version' || command === '--version' || command === '-v') {
-		try {
-			let pkgPath = new URL('../package.json', import.meta.url);
-			let fileContent = '';
-			try {
-				fileContent = await fsPromises.readFile(pkgPath, 'utf8');
-			} catch {
-				pkgPath = new URL('./package.json', import.meta.url);
-				fileContent = await fsPromises.readFile(pkgPath, 'utf8');
-			}
-			const pkg = JSON.parse(fileContent);
-			console.log(`v${pkg.version}`);
-		} catch (err) {
-			console.log('v1.5.0'); // Fallback if package.json is missing
-		}
+		console.log(`v${await getPackageVersion()}`);
 		return;
 	} else if (command === 'upgrade') {
 		await checkForUpdates();
@@ -1758,6 +1846,11 @@ Usage:
   cdds upgrade      Check for updates and optionally upgrade
   cdds version      Show version information (-v, --version)
   cdds help         Show this help message
+
+Global options (may be placed before or after the command):
+  --env, -e <path>  Use a custom configuration file instead of ./.env
+  --debug, -d       Enable debug logging for the CLI
+  --dry-run         (with "start") Log DNS changes without calling the Cloudflare API
 `);
 		return;
 	}
