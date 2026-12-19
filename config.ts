@@ -10,7 +10,10 @@ export type LogCategory = (typeof LOG_CATEGORIES)[number];
 /** Parse CDDS_LOG_CATEGORIES. Unset = undefined (all enabled); empty = none enabled. Unknown names are preserved so validation rejects them. */
 export function parseLogCategories(raw?: string | null): LogCategory[] | undefined {
   if (raw === undefined || raw === null) return undefined;
-  return raw.split(",").map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0) as LogCategory[];
+  return raw
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 0) as LogCategory[];
 }
 
 /** Is `category` enabled given an enabled-list (undefined = all enabled)? */
