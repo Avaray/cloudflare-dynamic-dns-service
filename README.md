@@ -76,9 +76,19 @@ When you run `cdds`, you will be greeted by an interactive menu with the followi
 | `cdds status`    | Show daemon and installed-service status (`--json` supported) |
 | `cdds check`     | Validate configuration and probe credentials, zones and IP (`--json` supported, exit 1 on failure) |
 | `cdds logs`      | Show daemon logs (`-f` follow, `-n <lines>`, `--systemd`, `--file <path>`) |
+| `cdds config`    | Scriptable config access: `list` / `get` / `set` / `unset` (secrets masked unless `--show-secrets`) |
 | `cdds upgrade`   | Check for updates and optionally run an in-place upgrade         |
 | `cdds version`   | Print the current version (aliases: `--version`, `-v`)           |
 | `cdds help`      | Show help message (aliases: `--help`, `-h`)                      |
+
+The `config` subcommands operate on the file selected by `--env`/`CDDS_ENV_PATH`, preserve non-`CDDS_` lines, write atomically with `0600` permissions, and refuse invalid results:
+
+```sh
+cdds config list                     # secrets masked (••••1234); --json and --show-secrets supported
+cdds config get CDDS_TTL             # prints 120
+cdds config set CDDS_TTL=300 CDDS_PROXIED=true
+cdds config unset CDDS_ZONE_ID
+```
 
 
 ## ⚙️ Configuration

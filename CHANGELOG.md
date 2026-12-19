@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`cdds status` now reports all services**: In addition to the built-in daemon, status shows systemd, PM2, launchd and Windows Task Scheduler states where applicable, with `--json` output for scripting.
 - **Single-instance lock**: The daemon now refuses to start when another CDDS instance is already running (lock file `cdds.lock` next to the logs). Bypass per run with `--allow-multiple` or permanently with `CDDS_ALLOW_MULTIPLE_INSTANCES=true`.
 - **Healthcheck ping**: New `CDDS_HEALTHCHECK_URL` option — after every update cycle the URL is pinged (healthchecks.io style), or `<url>/fail` when the cycle had errors, so a dead daemon stops being silent.
+- **`cdds config` subcommands**: Scriptable configuration access — `list`, `get`, `set` and `unset` operate on the `--env`/`CDDS_ENV_PATH` file, mask secrets (`CDDS_API_KEY`, `CDDS_LOG_ENDPOINT`, `CDDS_HEALTHCHECK_URL`) unless `--show-secrets` is given, preserve non-`CDDS_` lines, write atomically with `0600` permissions, and refuse to write invalid configurations.
 - **Stronger DNS verification**: After a write, propagation is confirmed through independent public resolvers over DNS-over-HTTPS (Cloudflare and Google) in addition to the Cloudflare API read-back. Proxied records skip the resolver check because public resolvers only see edge IPs.
 
 ### Changed

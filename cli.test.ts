@@ -1,6 +1,6 @@
 import { test, expect, describe, afterEach, beforeEach } from "bun:test";
 import { readFileSync } from "node:fs";
-import { detectRuntime, isNewer, actionRequiresConfig, pidLooksLikeCdds, getScriptPath, FALLBACK_VERSION } from "./cli";
+import { detectRuntime, isNewer, actionRequiresConfig, pidLooksLikeCdds, getScriptPath, FALLBACK_VERSION, maskSecretValue, isSecretConfigKey, parseConfigSetPairs } from "./cli";
 
 describe("detectRuntime", () => {
     let originalBun: string | undefined;
@@ -147,6 +147,33 @@ describe("pidLooksLikeCdds", () => {
     });
     test("unreadable cmdline (non-Linux / permissions) does not block", () => {
         expect(pidLooksLikeCdds(null)).toBe(true);
+    });
+});
+
+describe("config command helpers", () => {
+    test("maskSecretValue keeps only the last 4 characters", () => {
+        expect(maskSecretValue("supersecrettoken1234")).toBe("••••1234");
+        expect(maskSecretValue("ab")).toBe("••••");
+        expect(maskSecretValue("")).toBe("");
+    });
+
+    test("secret keys are recognized case-insensitively", () => {
+        expect(isSecretConfigKey("CDDS_API_KEY")).toBe(true);
+        expect(isSecretConfigKey("cdds_healthcheck_url")).toBe(true);
+        expect(isSecretConfigKey("CDDS_LOG_ENDPOINT")).toBe(true);
+        expect(isSecretConfigKey("CDDS_TTL")).toBe(false);
+    });
+
+    test("parseConfigSetPairs parses KEY=VALUE with '=' in values", () => {
+        expect(parseConfigSetPairs(["CDDS_TTL=300", "CDDS_DISCORD_MESSAGE_FORMAT=a=b=c"]))
+            .toEqual([["CDDS_TTL", "300"], ["CDDS_DISCORD_MESSAGE_FORMAT", "a=b=c"]]);
+        expect(parseConfigSetPairs(["cdds_ttl=60"])).toEqual([["CDDS_TTL", "60"]]);
+    });
+
+    test("parseConfigSetPairs rejects malformed and foreign keys", () => {
+        expect(() => parseConfigSetPairs(["CDDS_TTL"])).toThrow("KEY=VALUE");
+        expect(() => parseConfigSetPairs(["FOO=bar"])).toThrow("CDDS_*");
+        expect(() => parseConfigSetPairs(["=value"])).toThrow("KEY=VALUE");
     });
 });
 

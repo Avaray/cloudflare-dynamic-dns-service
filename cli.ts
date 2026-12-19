@@ -1678,6 +1678,161 @@ const checkForUpdates = async () => {
 };
 
 
+/** Keys whose values are secrets and get masked in `cdds config list/get` output. */
+export const SECRET_CONFIG_KEYS = new Set(['CDDS_API_KEY', 'CDDS_LOG_ENDPOINT', 'CDDS_HEALTHCHECK_URL']);
+
+export function maskSecretValue(value: string): string {
+	if (!value) return '';
+	return value.length > 4 ? `••••${value.slice(-4)}` : '••••';
+}
+
+export function isSecretConfigKey(key: string): boolean {
+	return SECRET_CONFIG_KEYS.has(key.toUpperCase());
+}
+
+/** Parse KEY=VALUE pairs for `cdds config set`. Throws on malformed input. */
+export function parseConfigSetPairs(args: string[]): Array<[string, string]> {
+	const pairs: Array<[string, string]> = [];
+	for (const arg of args) {
+		const eq = arg.indexOf('=');
+		if (eq <= 0) throw new Error(`Invalid assignment "${arg}" — expected KEY=VALUE`);
+		const key = arg.slice(0, eq).trim().toUpperCase();
+		if (!/^[A-Z][A-Z0-9_]*$/.test(key)) throw new Error(`Invalid variable name "${key}"`);
+		if (!key.startsWith('CDDS_')) throw new Error(`Only CDDS_* variables can be managed here (got ${key})`);
+		pairs.push([key, arg.slice(eq + 1)]);
+	}
+	return pairs;
+}
+
+interface ConfigFileEntries {
+	path: string;
+	exists: boolean;
+	/** Non-CDDS lines (comments, foreign variables) preserved verbatim at the top of the file. */
+	preservedLines: string[];
+	vars: Map<string, string>;
+}
+
+const readConfigFileEntries = async (path: string): Promise<ConfigFileEntries> => {
+	const preservedLines: string[] = [];
+	const vars = new Map<string, string>();
+	let exists = false;
+	try {
+		const text = await fsPromises.readFile(path, 'utf8');
+		exists = true;
+		for (const line of text.split(/\r?\n/)) {
+			if (/^\s*(?:export\s+)?CDDS_[A-Z0-9_]+\s*=/.test(line)) continue;
+			if (line.trim() !== '' || preservedLines.length > 0) preservedLines.push(line);
+		}
+		for (const [k, v] of Object.entries(parseEnvText(text))) {
+			if (k.startsWith('CDDS_')) vars.set(k, v);
+		}
+	} catch {}
+	while (preservedLines.length > 0 && preservedLines[preservedLines.length - 1].trim() === '') preservedLines.pop();
+	return { path, exists, preservedLines, vars };
+};
+
+const writeConfigFileEntries = async (entries: ConfigFileEntries): Promise<void> => {
+	await fsPromises.mkdir(dirname(entries.path), { recursive: true });
+	let content = entries.preservedLines.length > 0 ? entries.preservedLines.join('\n') + '\n\n' : '';
+	for (const [k, v] of entries.vars) content += `${k}=${v}\n`;
+	writeConfigFileAtomic(entries.path, content);
+};
+
+/** Refuse to write a configuration the daemon would reject. */
+const validateConfigVarsOrThrow = (vars: Map<string, string>) => {
+	validateConfig(buildConfig(Object.fromEntries(vars), false));
+};
+
+const CONFIG_USAGE = `Usage:
+  cdds config list [--json] [--show-secrets]
+  cdds config get <KEY> [--json] [--show-secrets]
+  cdds config set <KEY=VALUE> [...]        (validates before writing; creates the file if missing)
+  cdds config unset <KEY> [...]
+Operates on the file from --env/CDDS_ENV_PATH (default: ./.env). Secrets (CDDS_API_KEY,
+CDDS_LOG_ENDPOINT, CDDS_HEALTHCHECK_URL) are masked unless --show-secrets is given.`;
+
+/** `cdds config list|get|set|unset` — scriptable access to the .env configuration. Returns exit code. */
+const runConfigCommand = async (args: string[]): Promise<number> => {
+	const sub = args[0];
+	const rest = args.slice(1);
+	const json = rest.includes('--json');
+	const showSecrets = rest.includes('--show-secrets');
+	const positional = rest.filter((a) => !a.startsWith('--'));
+	const envPath = getEnvPath();
+	const fail = (msg: string) => { console.error(msg); return 1; };
+
+	if (!sub || sub === '--help' || sub === '-h') {
+		console.log(CONFIG_USAGE);
+		return sub ? 0 : 1;
+	}
+
+	try {
+		if (sub === 'list') {
+			const entries = await readConfigFileEntries(envPath);
+			if (!entries.exists) return fail(`Config file not found: ${envPath} (run the wizard first: just "cdds")`);
+			const values: Record<string, string> = {};
+			for (const [k, v] of entries.vars) values[k] = isSecretConfigKey(k) && !showSecrets ? maskSecretValue(v) : v;
+			if (json) console.log(JSON.stringify({ file: envPath, values }, null, 2));
+			else for (const [k, v] of Object.entries(values)) console.log(`${k}=${v}`);
+			return 0;
+		}
+
+		if (sub === 'get') {
+			const key = positional[0]?.toUpperCase();
+			if (!key) return fail('Usage: cdds config get <KEY>');
+			if (!key.startsWith('CDDS_')) return fail(`Only CDDS_* variables can be managed here (got ${key})`);
+			const entries = await readConfigFileEntries(envPath);
+			if (!entries.exists) return fail(`Config file not found: ${envPath}`);
+			if (!entries.vars.has(key)) return fail(`Key not set: ${key}`);
+			const value = entries.vars.get(key)!;
+			const shown = isSecretConfigKey(key) && !showSecrets ? maskSecretValue(value) : value;
+			if (json) console.log(JSON.stringify({ key, value: shown }, null, 2));
+			else console.log(shown);
+			return 0;
+		}
+
+		if (sub === 'set') {
+			if (positional.length === 0) return fail('Usage: cdds config set <KEY=VALUE> [...]');
+			const pairs = parseConfigSetPairs(positional);
+			const entries = await readConfigFileEntries(envPath);
+			for (const [k, v] of pairs) entries.vars.set(k, v);
+			try {
+				validateConfigVarsOrThrow(entries.vars);
+			} catch (e: any) {
+				return fail(`Refusing to write invalid configuration: ${e.message}`);
+			}
+			await writeConfigFileEntries(entries);
+			for (const [k] of pairs) console.log(`Set ${k}`);
+			return 0;
+		}
+
+		if (sub === 'unset') {
+			if (positional.length === 0) return fail('Usage: cdds config unset <KEY> [...]');
+			const entries = await readConfigFileEntries(envPath);
+			if (!entries.exists) return fail(`Config file not found: ${envPath}`);
+			for (const raw of positional) {
+				const key = raw.toUpperCase();
+				if (!key.startsWith('CDDS_')) return fail(`Only CDDS_* variables can be managed here (got ${key})`);
+				if (!entries.vars.has(key)) return fail(`Key not set: ${key}`);
+			}
+			for (const raw of positional) entries.vars.delete(raw.toUpperCase());
+			try {
+				validateConfigVarsOrThrow(entries.vars);
+			} catch (e: any) {
+				return fail(`Refusing to write invalid configuration: ${e.message}`);
+			}
+			await writeConfigFileEntries(entries);
+			for (const raw of positional) console.log(`Unset ${raw.toUpperCase()}`);
+			return 0;
+		}
+
+		console.error(`Unknown config subcommand: ${sub}\n\n${CONFIG_USAGE}`);
+		return 1;
+	} catch (e: any) {
+		return fail(e.message);
+	}
+};
+
 interface CheckItem { name: string; ok: boolean; detail: string }
 
 /** `cdds check [--json]` — validate config and probe Cloudflare credentials, zones and IP lookup. Exit 1 on any failure. */
@@ -1917,6 +2072,9 @@ const main = async () => {
 			}
 		}
 		return;
+	} else if (command === 'config') {
+		process.exit(await runConfigCommand(args.slice(1)));
+		return;
 	} else if (command === 'check') {
 		await runCheck(args.includes('--json'));
 		return;
@@ -2052,6 +2210,7 @@ Usage:
   cdds status       Show status of the daemon and installed services (--json supported)
   cdds check        Validate configuration and probe Cloudflare API, zones and IP (--json supported)
   cdds logs         Show daemon logs (-f follow, -n lines, --systemd, --file <path>)
+  cdds config       Scriptable config access: config list|get|set|unset (see: cdds config --help)
   cdds upgrade      Check for updates and optionally upgrade
   cdds version      Show version information (-v, --version)
   cdds help         Show this help message
