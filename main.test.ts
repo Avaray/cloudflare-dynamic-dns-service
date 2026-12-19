@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
-import { detectApiKeyType, validateConfig, type CloudflareConfig } from "./main.ts";
+import { describe, expect, test, afterEach } from "bun:test";
+import { detectApiKeyType, validateConfig, CloudflareDDNS, pickKeeperRecord, type CloudflareConfig } from "./main.ts";
+import { buildConfig } from "./config.ts";
 
 describe("Cloudflare DDNS Utils", () => {
   test("detectApiKeyType detects Global Key properly", () => {
@@ -151,7 +152,62 @@ describe("Cloudflare DDNS Utils", () => {
     } as any;
     
     expect(() => validateConfig(invalidConfig)).toThrow(
-      "IP Type must be either 'ipv4' or 'ipv6'"
+      "IP Type must be one of: 'ipv4', 'ipv6', 'both'"
     );
+  });
+});
+
+describe("pickKeeperRecord", () => {
+  const rec = (id: string, created_on?: string) => ({ id, content: "1.2.3.4", name: "h.example.com", proxied: false, ttl: 60, type: "A", created_on });
+  test("keeps the oldest record", () => {
+    const records = [rec("b", "2024-01-02T00:00:00Z"), rec("a", "2024-01-01T00:00:00Z"), rec("c", "2024-01-03T00:00:00Z")];
+    expect(pickKeeperRecord(records)?.id).toBe("a");
+    expect(pickKeeperRecord(records)?.id).toBe("a");
+  });
+  test("falls back to the first record when dates are missing", () => {
+    expect(pickKeeperRecord([rec("x"), rec("y")])?.id).toBe("x");
+    expect(pickKeeperRecord([])).toBeNull();
+  });
+});
+
+describe("CloudflareDDNS zone discovery and reads (stubbed fetch)", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; });
+
+  const makeDdns = () => new CloudflareDDNS(buildConfig({
+    CDDS_API_KEY: "some_token_value",
+    CDDS_TARGETS: "home.example.com",
+  }) as CloudflareConfig);
+  const jsonResponse = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+
+  test("zone discovery never queries the bare TLD and finds the apex zone", async () => {
+    const seenNames: string[] = [];
+    globalThis.fetch = (async (url: any) => {
+      const name = new URL(String(url)).searchParams.get("name") || "";
+      seenNames.push(name);
+      if (name === "example.com") {
+        return jsonResponse({ success: true, errors: [], messages: [], result: [{ id: "zone123", name, status: "active", paused: false }] });
+      }
+      return jsonResponse({ success: true, errors: [], messages: [], result: [] });
+    }) as any;
+
+    const ddns = makeDdns() as any;
+    const zoneId = await ddns.getZoneId("a.b.example.com");
+    expect(zoneId).toBe("zone123");
+    expect(seenNames).not.toContain("com");
+    expect(seenNames).toContain("example.com");
+  });
+
+  test("record read failures throw instead of masquerading as 'no records'", async () => {
+    globalThis.fetch = (async (url: any) => {
+      const u = String(url);
+      if (u.includes("/zones?")) {
+        return jsonResponse({ success: true, errors: [], messages: [], result: [{ id: "zone123", name: "example.com", status: "active", paused: false }] });
+      }
+      return jsonResponse({ success: false, errors: [{ code: 1001, message: "boom" }], messages: [], result: [] });
+    }) as any;
+
+    const ddns = makeDdns() as any;
+    await expect(ddns.getAllDNSRecords("home.example.com", "A")).rejects.toThrow("boom");
   });
 });
