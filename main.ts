@@ -2,7 +2,7 @@ import gip from "gip";
 import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, logPassesFilter, formatTimestamp, LineBuffer, isCddsProcess, type CloudflareConfig, type LogLevel } from "./config.ts";
+import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, logPassesFilter, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, type CloudflareConfig, type LogLevel, type LogCategory } from "./config.ts";
 
 applyEarlyEnvArg();
 loadDotEnv();
@@ -96,14 +96,31 @@ class CloudflareDDNS {
   private lastKnownIP: { ipv4: string | null; ipv6: string | null } = { ipv4: null, ipv6: null };
   private targetInfos: TargetInfo[] = [];
 
-  private ipChangeHandler: ((message: string) => void) | null = null;
+  private logSink: ((level: "info" | "error" | "warn" | "debug", category: LogCategory, args: any[]) => void) | null = null;
   private cycleEndHandler: ((success: boolean) => void) | null = null;
   private activeSignal: AbortSignal | undefined;
   private cycleErrorCount = 0;
 
-  /** Register a direct handler for IP-change log records (bypasses string matching on console output). */
-  public setIpChangeHandler(handler: ((message: string) => void) | null): void {
-    this.ipChangeHandler = handler;
+  /** Register the categorized log sink (wired to writeLog by startDaemon). */
+  public setLogSink(handler: ((level: "info" | "error" | "warn" | "debug", category: LogCategory, args: any[]) => void) | null): void {
+    this.logSink = handler;
+  }
+
+  private emitLog(level: "info" | "error" | "warn" | "debug", category: LogCategory, args: any[]): void {
+    if (!this.config.logs || !categoryEnabled(this.config.logCategories, category)) return;
+    if (this.logSink) this.logSink(level, category, args);
+    else if (level === "error") console.error(...args);
+    else if (level === "warn") console.warn(...args);
+    else if (level === "debug") console.debug(...args);
+    else console.log(...args);
+  }
+
+  private info(category: LogCategory, ...args: any[]): void {
+    this.emitLog("info", category, args);
+  }
+
+  private error(category: LogCategory, ...args: any[]): void {
+    this.emitLog("error", category, args);
   }
 
   /** Register a handler called after every update cycle with its overall success (for healthcheck pings). */
@@ -204,14 +221,14 @@ class CloudflareDDNS {
         try {
           result.ipv4 = await gip({ verbose: false, ensure: 3, type: "ipv4" });
         } catch (e: any) {
-          if (this.config.logs) console.error("Failed to get IPv4 address:", e.message);
+          this.error("ip_lookup", "Failed to get IPv4 address:", e.message);
         }
       }
       if (this.config.ipType === "ipv6" || this.config.ipType === "both") {
         try {
           result.ipv6 = await gip({ verbose: false, ensure: 3, type: "ipv6" });
         } catch (e: any) {
-          if (this.config.logs) console.error("Failed to get IPv6 address:", e.message);
+          this.error("ip_lookup", "Failed to get IPv6 address:", e.message);
         }
       }
       return result;
@@ -234,7 +251,7 @@ class CloudflareDDNS {
     }
 
     if (this.config.logs) {
-      console.log(`Auto-discovering zone ID for ${target}...`);
+      this.info("zone_discovery", `Auto-discovering zone ID for ${target}...`);
     }
 
     try {
@@ -245,13 +262,13 @@ class CloudflareDDNS {
       for (let i = 0; i <= parts.length - 2; i++) {
         const testDomain = parts.slice(i).join(".");
         if (this.config.logs) {
-          console.log(`Checking if zone exists for: ${testDomain}`);
+          this.info("zone_discovery", `Checking if zone exists for: ${testDomain}`);
         }
 
         const zoneId = await this.findZoneForDomain(testDomain);
         if (zoneId) {
           if (this.config.logs) {
-            console.log(`Found zone ID for ${testDomain}: ${zoneId}`);
+            this.info("zone_discovery", `Found zone ID for ${testDomain}: ${zoneId}`);
           }
 
           // Cache the zone ID for this target
@@ -281,7 +298,7 @@ class CloudflareDDNS {
 
       if (!response.ok) {
         if (this.config.logs) {
-          console.log(`API request failed for ${domain}: ${response.status} ${response.statusText}`);
+          this.info("zone_discovery", `API request failed for ${domain}: ${response.status} ${response.statusText}`);
         }
         return null;
       }
@@ -290,7 +307,7 @@ class CloudflareDDNS {
 
       if (!data.success) {
         if (this.config.logs && data.errors.length > 0) {
-          console.log(`Zone API error for ${domain}: ${data.errors.map((e) => e.message).join(", ")}`);
+          this.info("zone_discovery", `Zone API error for ${domain}: ${data.errors.map((e) => e.message).join(", ")}`);
         }
         return null;
       }
@@ -298,18 +315,18 @@ class CloudflareDDNS {
       if (data.result.length > 0) {
         const zone = data.result[0];
         if (this.config.logs) {
-          console.log(`Found zone: ${zone.name} (ID: ${zone.id}, Status: ${zone.status})`);
+          this.info("zone_discovery", `Found zone: ${zone.name} (ID: ${zone.id}, Status: ${zone.status})`);
         }
         return zone.id;
       }
 
       if (this.config.logs) {
-        console.log(`No zone found for ${domain}`);
+        this.info("zone_discovery", `No zone found for ${domain}`);
       }
       return null;
     } catch (error) {
       if (this.config.logs) {
-        console.log(`Error checking zone for ${domain}: ${error instanceof Error ? error.message : String(error)}`);
+        this.info("zone_discovery", `Error checking zone for ${domain}: ${error instanceof Error ? error.message : String(error)}`);
       }
       return null;
     }
@@ -338,8 +355,8 @@ class CloudflareDDNS {
     }
 
     if (this.config.logs) {
-      console.log(`Found ${records.length} duplicate ${recordType} records for ${target}:`);
-      records.forEach((r) => console.log(`- ID: ${r.id}, IP: ${r.content}`));
+      this.info("duplicates", `Found ${records.length} duplicate ${recordType} records for ${target}:`);
+      records.forEach((r) => this.info("duplicates", `- ID: ${r.id}, IP: ${r.content}`));
     }
 
     const keepRecord = pickKeeperRecord(records) ?? records[0];
@@ -353,7 +370,7 @@ class CloudflareDDNS {
         const url = `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records/${record.id}`;
 
         if (this.config.dryRun) {
-          console.log(`[DRY RUN] Would delete duplicate record: ${record.id} (IP: ${record.content})`);
+          this.info("duplicates", `[DRY RUN] Would delete duplicate record: ${record.id} (IP: ${record.content})`);
         } else {
           const delResponse = await this.cfFetch(url, { method: "DELETE", headers });
           if (!delResponse.ok) {
@@ -361,7 +378,7 @@ class CloudflareDDNS {
             throw new Error(`HTTP ${delResponse.status}: ${delData?.errors?.map((e) => e.message).join(", ") ?? delResponse.statusText}`);
           }
           if (this.config.logs) {
-            console.log(`Deleted duplicate record: ${record.id} (IP: ${record.content})`);
+            this.info("duplicates", `Deleted duplicate record: ${record.id} (IP: ${record.content})`);
           }
         }
 
@@ -369,7 +386,7 @@ class CloudflareDDNS {
         await this.sleep(1000);
       } catch (error) {
         if (this.config.logs) {
-          console.error(`Error deleting duplicate record ${record.id}:`, error);
+          this.error("duplicates", `Error deleting duplicate record ${record.id}:`, error);
         }
       }
     }
@@ -382,8 +399,8 @@ class CloudflareDDNS {
     const records = await this.getAllDNSRecords(target, recordType);
 
     if (this.config.logs) {
-      console.log(`Found ${records.length} ${recordType} records for ${target}:`);
-      records.forEach((r) => console.log(`- ID: ${r.id}, IP: ${r.content}, TTL: ${r.ttl}`));
+      this.info("dns_records", `Found ${records.length} ${recordType} records for ${target}:`);
+      records.forEach((r) => this.info("dns_records", `- ID: ${r.id}, IP: ${r.content}, TTL: ${r.ttl}`));
     }
 
     if (records.length === 0) {
@@ -430,7 +447,7 @@ class CloudflareDDNS {
       const headers = this.getAuthHeaders();
 
       if (this.config.dryRun) {
-        console.log(`[DRY RUN] Would create DNS record: ${target} → ${newIP}`);
+        this.info("dns_updates", `[DRY RUN] Would create DNS record: ${target} → ${newIP}`);
         return true;
       }
 
@@ -448,7 +465,7 @@ class CloudflareDDNS {
 
         if (existsError) {
           if (this.config.logs) {
-            console.log(`Record already exists for ${target}, attempting to update...`);
+            this.info("dns_updates", `Record already exists for ${target}, attempting to update...`);
           }
           return await this.updateDNSRecord(target, newIP, recordType);
         }
@@ -473,12 +490,12 @@ class CloudflareDDNS {
       }
 
       if (this.config.logs) {
-        console.log(`DNS record created successfully: ${target} → ${newIP}`);
+        this.info("dns_updates", `DNS record created successfully: ${target} → ${newIP}`);
       }
       return true;
     } catch (error) {
       if (this.config.logs) {
-        console.error(`Error creating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
+        this.error("errors", `Error creating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
       }
       return false;
     }
@@ -491,7 +508,7 @@ class CloudflareDDNS {
       const record = existingRecord ?? (await this.getDNSRecord(target, recordType));
       if (!record) {
         if (this.config.logs) {
-          console.log(`No existing record found for ${target}, creating new one...`);
+          this.info("dns_updates", `No existing record found for ${target}, creating new one...`);
         }
         return await this.createDNSRecord(target, newIP, recordType);
       }
@@ -512,7 +529,7 @@ class CloudflareDDNS {
       const headers = this.getAuthHeaders();
 
       if (this.config.dryRun) {
-        console.log(`[DRY RUN] Would update DNS record: ${target} → ${newIP}`);
+        this.info("dns_updates", `[DRY RUN] Would update DNS record: ${target} → ${newIP}`);
         return true;
       }
 
@@ -529,12 +546,12 @@ class CloudflareDDNS {
       }
 
       if (this.config.logs) {
-        console.log(`DNS record updated successfully: ${target} → ${newIP}`);
+        this.info("dns_updates", `DNS record updated successfully: ${target} → ${newIP}`);
       }
       return true;
     } catch (error) {
       if (this.config.logs) {
-        console.error(`Error updating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
+        this.error("errors", `Error updating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
       }
       return false;
     }
@@ -591,22 +608,22 @@ class CloudflareDDNS {
         break;
       }
       if (this.config.logs) {
-        console.log(`Waiting for DNS update to land for ${target}... (attempt ${i + 1}/${maxRetries})`);
+        this.info("verification", `Waiting for DNS update to land for ${target}... (attempt ${i + 1}/${maxRetries})`);
       }
     }
 
     if (!apiOk) {
       if (this.config.logs) {
-        console.log(`DNS verification timed out for ${target}, but update may still be processing`);
+        this.info("verification", `DNS verification timed out for ${target}, but update may still be processing`);
       }
       return false;
     }
     if (this.config.logs) {
-      console.log(`DNS update verified via Cloudflare API: ${target} points to ${expectedIP}`);
+      this.info("verification", `DNS update verified via Cloudflare API: ${target} points to ${expectedIP}`);
     }
     if (this.config.proxied) {
       if (this.config.logs) {
-        console.log(`Skipping public-resolver check for ${target}: proxied records resolve to Cloudflare edge IPs`);
+        this.info("verification", `Skipping public-resolver check for ${target}: proxied records resolve to Cloudflare edge IPs`);
       }
       return true;
     }
@@ -624,13 +641,13 @@ class CloudflareDDNS {
       const matched = results.filter((r) => r.ips?.includes(expectedIP)).map((r) => r.provider);
       if (matched.length > 0) {
         if (this.config.logs) {
-          console.log(`DNS propagation confirmed via ${matched.join(" + ")} DoH: ${target} → ${expectedIP}`);
+          this.info("verification", `DNS propagation confirmed via ${matched.join(" + ")} DoH: ${target} → ${expectedIP}`);
         }
         return true;
       }
       if (attempt < maxAttempts - 1) {
         if (this.config.logs) {
-          console.log(`Waiting for DNS propagation for ${target}... (attempt ${attempt + 1}/${maxAttempts})`);
+          this.info("verification", `Waiting for DNS propagation for ${target}... (attempt ${attempt + 1}/${maxAttempts})`);
         }
         await this.sleep(5000);
       }
@@ -638,12 +655,12 @@ class CloudflareDDNS {
 
     if (!sawAnswer) {
       if (this.config.logs) {
-        console.log(`Public resolvers unreachable for ${target}; trusting the Cloudflare API result`);
+        this.info("verification", `Public resolvers unreachable for ${target}; trusting the Cloudflare API result`);
       }
       return true;
     }
     if (this.config.logs) {
-      console.log(`Public resolvers still serve the old address for ${target} (expected ${expectedIP}); likely still propagating`);
+      this.info("verification", `Public resolvers still serve the old address for ${target} (expected ${expectedIP}); likely still propagating`);
     }
     return false;
   }
@@ -668,11 +685,7 @@ class CloudflareDDNS {
   }
 
   private logIpChange(message: string): void {
-    if (this.ipChangeHandler) {
-      this.ipChangeHandler(message);
-    } else if (this.config.logs) {
-      console.log(message);
-    }
+    this.info("ip_change", message);
   }
 
   // Main update cycle for a single target
@@ -695,7 +708,7 @@ class CloudflareDDNS {
 
       for (const { type, ip } of typesToProcess) {
         if (!ip) {
-          if (this.config.logs) console.log(`Skipping ${type} record for ${target} - no IP available`);
+          this.info("ip_lookup", `Skipping ${type} record for ${target} - no IP available`);
           continue;
         }
 
@@ -704,13 +717,13 @@ class CloudflareDDNS {
 
           if (!dnsRecord) {
             if (this.config.logs) {
-              console.log(`DNS ${type} record not found for ${target}, creating new record...`);
+              this.info("dns_updates", `DNS ${type} record not found for ${target}, creating new record...`);
             }
             const createSuccess = await this.createDNSRecord(target, ip, type);
             if (!createSuccess) {
               this.cycleErrorCount++;
               if (this.config.logs) {
-                console.error(`Failed to create ${type} record for ${target}`);
+                this.error("errors", `Failed to create ${type} record for ${target}`);
               }
             } else {
               // Verify the record was created
@@ -723,7 +736,7 @@ class CloudflareDDNS {
           const dnsProxied = dnsRecord.proxied;
           const configProxied = this.config.proxied ?? false;
           if (this.config.logs) {
-            console.log(`DNS ${type} record IP for ${target}: ${dnsIP} (proxied: ${dnsProxied})`);
+            this.info("dns_records", `DNS ${type} record IP for ${target}: ${dnsIP} (proxied: ${dnsProxied})`);
           }
 
           // Check if update is needed (IP or proxied status changed)
@@ -732,7 +745,7 @@ class CloudflareDDNS {
 
           if (!ipChanged && !proxiedChanged) {
             if (this.config.logs) {
-              console.log(`No update needed for ${target} - ${type} IP and proxy status match`);
+              this.info("dns_records", `No update needed for ${target} - ${type} IP and proxy status match`);
             }
             continue;
           }
@@ -742,9 +755,9 @@ class CloudflareDDNS {
           }
           if (this.config.logs) {
             if (proxiedChanged) {
-              console.log(`Proxy status changed for ${target}: ${dnsProxied} → ${configProxied}`);
+              this.info("dns_updates", `Proxy status changed for ${target}: ${dnsProxied} → ${configProxied}`);
             }
-            console.log(`Updating DNS ${type} record for ${target}...`);
+            this.info("dns_updates", `Updating DNS ${type} record for ${target}...`);
           }
 
           // Update DNS record, passing the already-fetched record to avoid redundant API call
@@ -752,7 +765,7 @@ class CloudflareDDNS {
           if (!updateSuccess) {
             this.cycleErrorCount++;
             if (this.config.logs) {
-              console.error(`Failed to update DNS ${type} record for ${target}`);
+              this.error("errors", `Failed to update DNS ${type} record for ${target}`);
             }
           } else {
             await this.verifyDNSUpdate(target, ip, type);
@@ -760,14 +773,14 @@ class CloudflareDDNS {
         } catch (error) {
           this.cycleErrorCount++;
           if (this.config.logs) {
-            console.error(`Error updating ${type} record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
+            this.error("errors", `Error updating ${type} record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
       }
     } catch (error) {
       this.cycleErrorCount++;
       if (this.config.logs) {
-        console.error(`Error in update cycle for ${target}: ${error instanceof Error ? error.message : String(error)}`);
+        this.error("errors", `Error in update cycle for ${target}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
@@ -779,7 +792,7 @@ class CloudflareDDNS {
     this.cycleErrorCount = 0;
     try {
       if (this.config.logs) {
-        console.log(`Checking current IP...`);
+        this.info("ip_lookup", `Checking current IP...`);
       }
       this.currentIP = await this.getCurrentIP();
       if (!signal?.aborted) {
@@ -790,14 +803,14 @@ class CloudflareDDNS {
         const ips = [];
         if (this.currentIP.ipv4) ips.push(`IPv4: ${this.currentIP.ipv4}`);
         if (this.currentIP.ipv6) ips.push(`IPv6: ${this.currentIP.ipv6}`);
-        console.log(`Current external IP(s): ${ips.join(", ")}`);
+        this.info("ip_lookup", `Current external IP(s): ${ips.join(", ")}`);
       }
 
       // Process each target
       for (const target of this.config.targets) {
         if (signal?.aborted) break;
         if (this.config.logs && this.config.targets.length > 1) {
-          console.log(`Processing target: ${target}`);
+          this.info("dns_records", `Processing target: ${target}`);
         }
         await this.performUpdateForTarget(target);
       }
@@ -809,7 +822,7 @@ class CloudflareDDNS {
     } catch (error) {
       this.cycleErrorCount++;
       if (this.config.logs) {
-        console.error(`Error in update cycle: ${error instanceof Error ? error.message : String(error)}`);
+        this.error("errors", `Error in update cycle: ${error instanceof Error ? error.message : String(error)}`);
       }
     } finally {
       this.activeSignal = undefined;
@@ -825,17 +838,17 @@ class CloudflareDDNS {
   public async start(signal?: AbortSignal): Promise<void> {
     const intervalMinutes = this.config.checkIntervalMinutes!;
     if (this.config.logs) {
-      console.log("─".repeat(50));
-      console.log(`Starting Cloudflare DDNS service for ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""}`);
-      console.log(`Targets: ${this.config.targets.join(", ")}`);
-      console.log(`Update interval: ${intervalMinutes} minutes`);
-      console.log(`Zone ID: ${this.config.zoneId || "Auto-discover"}`);
-      console.log(`API Key Type: ${this.config.apiKeyType} (Auto-detected)`);
-      console.log(`TTL: ${this.config.ttl} seconds`);
-      console.log(`Will auto-discover record IDs for each target`);
-      console.log(`Logs: ${this.config.logs ? "Enabled" : "Disabled"}`);
+      this.info("startup", "─".repeat(50));
+      this.info("startup", `Starting Cloudflare DDNS service for ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""}`);
+      this.info("startup", `Targets: ${this.config.targets.join(", ")}`);
+      this.info("startup", `Update interval: ${intervalMinutes} minutes`);
+      this.info("startup", `Zone ID: ${this.config.zoneId || "Auto-discover"}`);
+      this.info("startup", `API Key Type: ${this.config.apiKeyType} (Auto-detected)`);
+      this.info("startup", `TTL: ${this.config.ttl} seconds`);
+      this.info("startup", `Will auto-discover record IDs for each target`);
+      this.info("startup", `Logs: ${this.config.logs ? "Enabled" : "Disabled"}`);
       if (this.config.dryRun) {
-        console.log(`Dry Run: Enabled (API calls will be bypassed)`);
+        this.info("startup", `Dry Run: Enabled (API calls will be bypassed)`);
       }
     }
 
@@ -844,7 +857,7 @@ class CloudflareDDNS {
 
     // Keep the process running
     if (this.config.logs) {
-      console.log(`Service started. Monitoring ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""} every ${intervalMinutes} minutes...`);
+      this.info("startup", `Service started. Monitoring ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""} every ${intervalMinutes} minutes...`);
     }
 
     // Sequential loop — next check starts only after previous one completes
@@ -862,13 +875,13 @@ class CloudflareDDNS {
       });
       if (signal?.aborted) break;
       if (this.config.logs) {
-        console.log("─".repeat(50));
-        console.log("Running scheduled check");
+        this.info("startup", "─".repeat(50));
+        this.info("startup", "Running scheduled check");
       }
       await this.performUpdate(signal);
     }
     if (this.config.logs) {
-      console.log("Shutting down Cloudflare DDNS service...");
+      this.info("startup", "Shutting down Cloudflare DDNS service...");
     }
   }
 }
@@ -953,7 +966,9 @@ export async function startDaemon() {
     }
   }
 
-  function writeLog(level: LogLevel, tag: string, args: any[]) {
+  function writeLog(level: LogLevel, tag: string, args: any[], category?: string) {
+    // Category toggles (CDDS_LOG_CATEGORIES / wizard) drop the record on every sink.
+    if (category && !categoryEnabled(config.logCategories, category)) return;
     // Each sink is filtered independently: the endpoint level may widen or narrow
     // relative to the main level (e.g. main=ip_only, endpoint=error works).
     const passesMain = logPassesFilter(level, tag, config.logLevel);
@@ -1043,7 +1058,7 @@ export async function startDaemon() {
     validateConfig(config);
     const ddnsService = new CloudflareDDNS(config);
     // IP-change records are routed explicitly instead of string-matching console output.
-    ddnsService.setIpChangeHandler((message) => writeLog("info", "IP_CHANGE", [message]));
+    ddnsService.setLogSink((level, category, args) => writeLog(level, category === "ip_change" ? "IP_CHANGE" : "SYSTEM", args, category));
 
     // Optional dead-man's-switch ping after every cycle (healthchecks.io style):
     // success pings the URL as-is, failures ping "<url>/fail".
@@ -1109,11 +1124,14 @@ export async function startDaemon() {
 // Cross-runtime entry point check (works in Bun, Node.js, and Deno)
 const isMain = (() => {
   try {
-    // Bun
-    if (typeof (import.meta as any).main === "boolean") return (import.meta as any).main;
-    // Node.js ESM
+    // Bun / Node >= 22: a true here is conclusive, but false is not — bundled
+    // shared chunks report false even when the entry shim is the main module,
+    // so fall through to the argv check below.
+    if ((import.meta as any).main === true) return true;
+    // Node.js ESM (argv[1] may be relative, and the entry may be a re-export shim)
     const currentFile = fileURLToPath(import.meta.url);
-    return process.argv[1] === currentFile || process.argv[1]?.endsWith("/dist/main.js") || process.argv[1]?.endsWith("\\dist\\main.js");
+    const argv1 = process.argv[1] ? resolve(process.argv[1]) : "";
+    return argv1 === currentFile || /(?:^|[/\\])dist[/\\]main\.js$/.test(argv1);
   } catch {
     return false;
   }
