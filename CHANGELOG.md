@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Toggleable log categories**: Every daemon log record now belongs to one of nine categories (`startup`, `ip_lookup`, `ip_change`, `zone_discovery`, `dns_records`, `dns_updates`, `duplicates`, `verification`, `errors`). Enable only the ones you care about via `CDDS_LOG_CATEGORIES` (unset = all enabled, empty = none, unknown names are rejected) or the new wizard step listing each category with its ON/OFF state. Category filtering applies on top of level filtering, on console, file and endpoint alike.
+- **Config path visibility**: The startup banner logs the resolved config file path, and `cdds status` prints the running daemon's config path (resolved from its `--env` argument, `CDDS_ENV_PATH` environment, or working directory; also exposed as `daemon.configPath` in `--json` output).
 
 ### Fixed
 

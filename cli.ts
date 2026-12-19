@@ -2,7 +2,7 @@
 import process from 'process';
 import { execFileSync, spawn } from 'child_process';
 import { promises as fsPromises } from 'node:fs';
-import { appendFileSync, writeFileSync, unlinkSync, existsSync, readFileSync, realpathSync, openSync, readSync, closeSync, fstatSync, statSync } from 'fs';
+import { appendFileSync, writeFileSync, unlinkSync, existsSync, readFileSync, realpathSync, openSync, readSync, closeSync, fstatSync, statSync, readlinkSync } from 'fs';
 import { fileURLToPath } from 'node:url';
 import { resolve, dirname } from 'path';
 
@@ -13,7 +13,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -44,6 +44,25 @@ export const debugLog = (msg: string | Error) => {
 
 // Lazy getter — evaluated at call time so CDDS_LOGS_DIR is always respected
 const getPidFile = () => resolve(getLogDir(), 'cdds.pid');
+
+/** Best-effort config file path of a running daemon process: --env in its cmdline, then CDDS_ENV_PATH in its environment, then ./.env in its working directory (Linux /proc). */
+const resolveDaemonConfigPath = (pid: number): string | null => {
+	let cwd: string | null = null;
+	try {
+		cwd = readlinkSync(`/proc/${pid}/cwd`);
+	} catch {}
+	const base = cwd ?? process.cwd();
+	const fromCmdline = configPathFromCmdline(readProcessCmdline(pid));
+	if (fromCmdline) return resolve(base, fromCmdline);
+	try {
+		const entry = readFileSync(`/proc/${pid}/environ`, 'utf8')
+			.split('\0')
+			.find((e) => e.startsWith('CDDS_ENV_PATH='));
+		if (entry) return resolve(base, entry.slice('CDDS_ENV_PATH='.length));
+	} catch {}
+	if (cwd) return resolve(cwd, '.env');
+	return null;
+};
 
 export interface RuntimeInfo {
 	engine: 'node' | 'bun' | 'deno';
@@ -2360,6 +2379,8 @@ const main = async () => {
 				}
 			}
 
+			const daemonConfigPath = daemonRunning && daemonPid ? resolveDaemonConfigPath(daemonPid) : null;
+
 			const services: Array<{ name: string; status: string; running: boolean }> = [];
 
 			if (!isWindows && isSystemdAvailable()) {
@@ -2429,7 +2450,7 @@ const main = async () => {
 				console.log(
 					JSON.stringify(
 						{
-							daemon: { running: daemonRunning, pid: daemonPid },
+							daemon: { running: daemonRunning, pid: daemonPid, configPath: daemonConfigPath },
 							services: services.map((s) => ({ name: s.name, status: s.status, running: s.running })),
 						},
 						null,
@@ -2438,6 +2459,7 @@ const main = async () => {
 				);
 			} else {
 				console.log(daemonLine);
+				if (daemonConfigPath) console.log(`CDDS daemon config: ${daemonConfigPath}`);
 				for (const svc of services) {
 					console.log(`${svc.name} service: ${svc.status}`);
 				}
