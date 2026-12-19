@@ -316,10 +316,12 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 					}
 					return;
 				}
-				if (key.sequence === '\b') {
-					// Ctrl+H sends 0x08, which readline reports as name "backspace";
-					// it is distinguished from the Backspace key (0x7f) by sequence.
-					// Toggle reveal/hide and re-render (typed text is preserved).
+				if (key.sequence === '\b' || key.sequence === '\x1b[104;5u' || (key.ctrl && key.name === 'h')) {
+					// Ctrl+H: legacy terminals send 0x08 (readline reports it as name
+					// "backspace", distinguished from the Backspace key 0x7f by
+					// sequence); Kitty-protocol terminals send CSI-u ESC[104;5u,
+					// which readline leaves undecoded. Toggle reveal/hide and
+					// re-render (typed text is preserved).
 					revealed = !revealed;
 					cleanupMasked();
 					setImmediate(startPrompt);

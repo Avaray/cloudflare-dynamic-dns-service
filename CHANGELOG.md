@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Wizard — `Ctrl+H` reveal on Kitty-protocol terminals**: Terminals using the Kitty keyboard protocol encode `Ctrl+H` as CSI-u (`ESC[104;5u`), which readline leaves undecoded, so the reveal toggle never fired there. The masked prompt now accepts that encoding (and `ctrl+h` key events) in addition to the legacy 0x08 byte.
+
+---
+
 ## [1.19.0] - 2026-12-19
 
 ### Added
