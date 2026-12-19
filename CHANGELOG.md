@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Wizard — reset a field with `Ctrl+R`**: Every wizard field can be reset to its default value mid-edit: text prompts discard typed input (and undo a `Ctrl+D` clear, including restoring a cleared secret to its hidden stored value), selection prompts jump back to the initially preselected item, and the log-categories step restores the initial ON/OFF set. The hint line shows `Ctrl+R to reset` next to the existing navigation hints.
+
 ### Fixed
 
 - **Wizard — `Ctrl+H` reveal on Kitty-protocol terminals**: Terminals using the Kitty keyboard protocol encode `Ctrl+H` as CSI-u (`ESC[104;5u`), which readline leaves undecoded, so the reveal toggle never fired there. The masked prompt now accepts that encoding (and `ctrl+h` key events) in addition to the legacy 0x08 byte.

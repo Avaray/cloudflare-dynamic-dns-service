@@ -242,6 +242,7 @@ const clearScreen = () => {
 const textPrompt = (question: string, defaultValue: string = '', allowSaveAction: boolean = false, secret: boolean = false): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		let currentDefault = defaultValue;
+		const originalDefault = defaultValue;
 		// Masked-input state, kept outside startMasked so that reveal/hide
 		// restarts preserve whatever was already typed.
 		let maskedValue = '';
@@ -254,6 +255,7 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 			if (allowSaveAction) {
 				hints.push('Ctrl+←/→ to go Back/Next');
 				hints.push('Ctrl+S to save');
+				hints.push('Ctrl+R to reset');
 			}
 			if (currentDefault) hints.push('Ctrl+D to clear');
 			if (secret && process.stdin.isTTY) hints.push(revealed ? 'Ctrl+H to hide' : 'Ctrl+H to reveal');
@@ -298,6 +300,15 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 				if (allowSaveAction && key.ctrl && key.name === 'right') {
 					cleanupMasked();
 					reject(new Error('FORWARD'));
+					return;
+				}
+				if (allowSaveAction && key.ctrl && key.name === 'r') {
+					// Reset this field to its default value (undoes typing and Ctrl+D clears).
+					currentDefault = originalDefault;
+					maskedValue = '';
+					revealed = false;
+					cleanupMasked();
+					setImmediate(startPrompt);
 					return;
 				}
 				if (key.ctrl && key.name === 'd') {
@@ -374,6 +385,12 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 					process.stdin.removeListener('keypress', onKeyPress);
 					rl.close();
 					reject(new Error('FORWARD'));
+				} else if (allowSaveAction && key.ctrl && key.name === 'r') {
+					// Reset this field to its default value (discards typed input).
+					process.stdin.removeListener('keypress', onKeyPress);
+					rl.close();
+					currentDefault = originalDefault;
+					setImmediate(startPrompt);
 				} else if (currentDefault && key.ctrl && key.name === 'd') {
 					process.stdin.removeListener('keypress', onKeyPress);
 					rl.close();
@@ -400,11 +417,12 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 };
 
 type SelectItem = { label: string; value: string; disabled?: boolean };
-const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false): Promise<string> => {
+const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		// If the default index lands on a disabled item, find the first enabled one
 		const firstEnabled = items.findIndex((item) => !item.disabled);
 		let selectedIndex = items[defaultIndex]?.disabled ? (firstEnabled >= 0 ? firstEnabled : 0) : defaultIndex;
+		const initialIndex = selectedIndex;
 		let rl: readline.Interface | null = null;
 
 		const renderMenu = () => {
@@ -415,6 +433,7 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 			if (allowSaveAction) {
 				hints.push('Ctrl+←/→ to go Back/Next');
 				hints.push('Ctrl+S to save');
+				hints.push('Ctrl+R to reset');
 			}
 			if (hints.length > 0) console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m\n`);
 			else console.log();
@@ -455,6 +474,12 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 			} else if (allowSaveAction && key.ctrl && key.name === 'right') {
 				cleanup();
 				reject(new Error('FORWARD'));
+			} else if (allowSaveAction && key.ctrl && key.name === 'r') {
+				// Reset selection to the prompt's initial (default) item; onReset
+				// lets callers with extra state (log categories) restore that too.
+				selectedIndex = initialIndex;
+				onReset?.();
+				renderMenu();
 			} else if (key.name === 'up') {
 				moveCursor(-1);
 				renderMenu();
@@ -716,11 +741,18 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			condition: () => masterLogs === 'true',
 			action: async () => {
 				const labels: Record<string, string> = { startup: 'Startup & schedule', ip_lookup: 'IP lookup', ip_change: 'IP address changes', zone_discovery: 'Zone discovery', dns_records: 'DNS records listing', dns_updates: 'DNS updates', duplicates: 'Duplicate cleanup', verification: 'Propagation verification', errors: 'Errors' };
+				const initialCategories = new Set(logCategoriesEnabled);
 				let cursor = 0;
 				for (;;) {
 					const options: Array<{ label: string; value: string }> = LOG_CATEGORIES.map((c) => ({ label: `${labels[c]} [${logCategoriesEnabled.has(c) ? 'ON' : 'OFF'}]`, value: c }));
 					options.push({ label: 'Done', value: '__done' });
-					const choice = await selectPrompt('Log categories (select a category to toggle ON/OFF):', options, cursor, true);
+					const choice = await selectPrompt('Log categories (select a category to toggle ON/OFF):', options, cursor, true, () => {
+						// Ctrl+R: restore the initial toggle set and refresh labels in place.
+						logCategoriesEnabled = new Set(initialCategories);
+						LOG_CATEGORIES.forEach((c, i) => {
+							options[i].label = `${labels[c]} [${logCategoriesEnabled.has(c) ? 'ON' : 'OFF'}]`;
+						});
+					});
 					if (choice === '__done') break;
 					if (logCategoriesEnabled.has(choice)) logCategoriesEnabled.delete(choice);
 					else logCategoriesEnabled.add(choice);
