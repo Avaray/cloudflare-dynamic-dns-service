@@ -1,0 +1,12 @@
+# Bun formatter configuration (`bun fmt`).
+# printWidth is effectively unlimited: the formatter never wraps lines, it only
+# normalizes indentation/quotes/spacing. This keeps statements intact for
+# editors and AI agents instead of reflowing code across lines.
+[fmt]
+printWidth = 100000
+
+# cli.ts/cli.test.ts historically use tabs and single quotes; keep them as-is
+# when the formatter is run over the tree.
+[[fmt.overrides]]
+files = ["cli.ts", "cli.test.ts"]
+options = { useTabs = true, singleQuote = true }

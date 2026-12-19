@@ -8,12 +8,12 @@
     "dist"
   ],
   "scripts": {
-    "start": "node dist/main.js",
-    "cli": "node dist/cli.js",
+    "start": "bun dist/main.js",
+    "cli": "bun dist/cli.js",
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
-    "format": "biome format --write .",
-    "format:check": "biome format .",
+    "format": "bun fmt",
+    "format:check": "bun fmt --check",
     "test": "bun test",
     "prepack": "bun run build && bun run scripts/trim-changelog.ts --trim",
     "postpack": "bun run scripts/trim-changelog.ts --restore"
@@ -25,7 +25,6 @@
     "gip": "4.0.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.11",
     "@types/node": "^26.1.2",
     "bun-types": "^1.0.0",
     "tsdown": "^0.22.14",
