@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig,
-  logPassesFilter, writeConfigFileAtomic,
+  logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer,
 } from "./config.ts";
 
 
@@ -125,6 +125,43 @@ describe("writeConfigFileAtomic", () => {
     writeConfigFileAtomic(path, "CDDS_API_KEY=secret\n");
     expect(readFileSync(path, "utf8")).toBe("CDDS_API_KEY=secret\n");
     expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("formatTimestamp (datr replacement)", () => {
+  test("formats YYYYMMDD-HHMMSS-mmm with zero padding", () => {
+    expect(formatTimestamp(new Date(2026, 0, 5, 9, 7, 3, 42))).toBe("20260105-090703-042");
+    expect(formatTimestamp(new Date(2026, 11, 19, 21, 58, 26, 924))).toBe("20261219-215826-924");
+    expect(formatTimestamp(new Date(2026, 5, 1, 0, 0, 0, 0))).toBe("20260601-000000-000");
+  });
+});
+
+describe("LineBuffer", () => {
+  test("keeps only the newest maxLines lines", () => {
+    const buf = new LineBuffer(3);
+    for (const l of ["1", "2", "3", "4", "5"]) buf.push(l);
+    expect(buf.toArray()).toEqual(["3", "4", "5"]);
+    expect(buf.length).toBe(3);
+  });
+  test("setMax trims immediately", () => {
+    const buf = new LineBuffer(10);
+    for (const l of ["a", "b", "c", "d"]) buf.push(l);
+    buf.setMax(2);
+    expect(buf.toArray()).toEqual(["c", "d"]);
+  });
+});
+
+describe("healthcheck and allow-multiple config", () => {
+  test("parses CDDS_HEALTHCHECK_URL and CDDS_ALLOW_MULTIPLE_INSTANCES", () => {
+    const cfg = buildConfig({ ...validEnv, CDDS_HEALTHCHECK_URL: "https://hc-ping.com/abc", CDDS_ALLOW_MULTIPLE_INSTANCES: "true" });
+    expect(cfg.healthcheckUrl).toBe("https://hc-ping.com/abc");
+    expect(cfg.allowMultipleInstances).toBe(true);
+    expect(() => validateConfig(cfg)).not.toThrow();
+    expect(buildConfig(validEnv).allowMultipleInstances).toBe(false);
+  });
+  test("rejects an invalid healthcheck URL", () => {
+    const cfg = buildConfig({ ...validEnv, CDDS_HEALTHCHECK_URL: "not-a-url" });
+    expect(() => validateConfig(cfg)).toThrow("healthcheck");
   });
 });
 

@@ -21,6 +21,8 @@ export interface CloudflareConfig {
   logLevel: LogLevel;
   logMaxLines: number;
   proxied?: boolean;
+  healthcheckUrl?: string;
+  allowMultipleInstances?: boolean;
   recordId?: string;
   targets: string[];
   ttl: number;
@@ -37,6 +39,70 @@ export function logPassesFilter(level: string, tag: string, filterLevel?: string
   const lvl = level in LOG_LEVEL_ORDER ? (level as Exclude<LogLevel, "ip_only">) : "info";
   if (!(filterLevel in LOG_LEVEL_ORDER)) return true;
   return LOG_LEVEL_ORDER[lvl] >= LOG_LEVEL_ORDER[filterLevel as Exclude<LogLevel, "ip_only">];
+}
+
+const pad2 = (n: number) => n.toString().padStart(2, "0");
+
+/** Local timestamp `YYYYMMDD-HHMMSS-mmm` (replaces the `datr` package). */
+export function formatTimestamp(date: Date = new Date()): string {
+  const ymd = `${date.getFullYear().toString().padStart(4, "0")}${pad2(date.getMonth() + 1)}${pad2(date.getDate())}`;
+  const hms = `${pad2(date.getHours())}${pad2(date.getMinutes())}${pad2(date.getSeconds())}`;
+  return `${ymd}-${hms}-${date.getMilliseconds().toString().padStart(3, "0")}`;
+}
+
+/** Does a /proc/<pid>/cmdline look like a CDDS process? Null = could not be read (not Linux / permissions) — do not block. */
+export function pidLooksLikeCdds(cmdline: string | null): boolean {
+  if (cmdline === null) return true;
+  return /cli\.(js|ts)\b|main\.(js|ts)\b|\bcdds\b/.test(cmdline);
+}
+
+/** Read a process cmdline on Linux; null everywhere else or on error. */
+export function readProcessCmdline(pid: number): string | null {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+  } catch {
+    return null;
+  }
+}
+
+/** True when the pid exists (EPERM also counts as existing). */
+export function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e: any) {
+    return e?.code === "EPERM";
+  }
+}
+
+/** True when `pid` exists and (where checkable on Linux) is actually a CDDS process — guards against PID reuse. */
+export function isCddsProcess(pid: number): boolean {
+  return pidAlive(pid) && pidLooksLikeCdds(readProcessCmdline(pid));
+}
+
+/** Bounded in-memory tail of log lines, used for non-blocking log rotation. */
+export class LineBuffer {
+  private lines: string[] = [];
+  constructor(private maxLines: number) {}
+  setMax(maxLines: number): void {
+    this.maxLines = maxLines;
+    this.trim();
+  }
+  push(line: string): void {
+    this.lines.push(line);
+    this.trim();
+  }
+  private trim(): void {
+    if (this.maxLines > 0 && this.lines.length > this.maxLines) {
+      this.lines.splice(0, this.lines.length - this.maxLines);
+    }
+  }
+  get length(): number {
+    return this.lines.length;
+  }
+  toArray(): string[] {
+    return [...this.lines];
+  }
 }
 
 export function getEnvPath(): string {
@@ -182,6 +248,8 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logLevel: logLevelRaw as LogLevel,
     logMaxLines: parseNumberOrNaN(env.CDDS_LOG_MAX_LINES, "1000"),
     proxied: env.CDDS_PROXIED?.toLowerCase() === "true",
+    healthcheckUrl: env.CDDS_HEALTHCHECK_URL?.trim() ? env.CDDS_HEALTHCHECK_URL.trim() : undefined,
+    allowMultipleInstances: ["true", "1", "yes"].includes((env.CDDS_ALLOW_MULTIPLE_INSTANCES ?? "").toLowerCase()),
     targets: getTargets(env),
     ttl: parseNumberOrNaN(env.CDDS_TTL, "60"),
     zoneId: env.CDDS_ZONE_ID ?? "",
@@ -240,6 +308,14 @@ export function validateConfig(config: CloudflareConfig): void {
       if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error();
     } catch {
       throw new Error(`Invalid log endpoint URL: ${config.logEndpoint}`);
+    }
+  }
+  if (config.healthcheckUrl) {
+    try {
+      const url = new URL(config.healthcheckUrl);
+      if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error();
+    } catch {
+      throw new Error(`Invalid healthcheck URL: ${config.healthcheckUrl}`);
     }
   }
 }
