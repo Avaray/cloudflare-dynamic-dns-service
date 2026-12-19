@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -150,6 +150,27 @@ describe("healthcheck and allow-multiple config", () => {
   test("rejects an invalid healthcheck URL", () => {
     const cfg = buildConfig({ ...validEnv, CDDS_HEALTHCHECK_URL: "not-a-url" });
     expect(() => validateConfig(cfg)).toThrow("healthcheck");
+  });
+});
+
+describe("log categories", () => {
+  test("unset means all enabled; empty means none", () => {
+    expect(parseLogCategories(undefined)).toBeUndefined();
+    expect(parseLogCategories("")).toEqual([]);
+    expect(categoryEnabled(undefined, "errors")).toBe(true);
+    expect(categoryEnabled([], "errors")).toBe(false);
+  });
+  test("parses and normalizes a comma list", () => {
+    expect(parseLogCategories("ip_change, Errors ,dns_updates")).toEqual(["ip_change", "errors", "dns_updates"]);
+    expect(categoryEnabled(["ip_change"], "ip_change")).toBe(true);
+    expect(categoryEnabled(["ip_change"], "startup")).toBe(false);
+  });
+  test("buildConfig reads CDDS_LOG_CATEGORIES and validation rejects unknowns", () => {
+    const cfg = buildConfig({ ...validEnv, CDDS_LOG_CATEGORIES: "ip_change,startup" });
+    expect(cfg.logCategories).toEqual(["ip_change", "startup"]);
+    expect(LOG_CATEGORIES).toContain("verification");
+    const bad = buildConfig({ ...validEnv, CDDS_LOG_CATEGORIES: "bogus_cat" });
+    expect(() => validateConfig(bad)).toThrow("Unknown log categories");
   });
 });
 

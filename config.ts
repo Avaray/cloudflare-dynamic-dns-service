@@ -3,6 +3,21 @@ import { resolve, dirname } from "node:path";
 
 export type LogLevel = "debug" | "info" | "warn" | "error" | "ip_only";
 
+/** Toggleable log categories (each log record belongs to exactly one). */
+export const LOG_CATEGORIES = ["startup", "ip_lookup", "ip_change", "zone_discovery", "dns_records", "dns_updates", "duplicates", "verification", "errors"] as const;
+export type LogCategory = (typeof LOG_CATEGORIES)[number];
+
+/** Parse CDDS_LOG_CATEGORIES. Unset = undefined (all enabled); empty = none enabled. Unknown names are preserved so validation rejects them. */
+export function parseLogCategories(raw?: string | null): LogCategory[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  return raw.split(",").map((s) => s.trim().toLowerCase()).filter((s) => s.length > 0) as LogCategory[];
+}
+
+/** Is `category` enabled given an enabled-list (undefined = all enabled)? */
+export function categoryEnabled(enabled: readonly string[] | undefined, category: string): boolean {
+  return !enabled || enabled.includes(category);
+}
+
 export interface CloudflareConfig {
   apiKey: string;
   apiKeyType: "key" | "token";
@@ -20,6 +35,8 @@ export interface CloudflareConfig {
   logFormat: "text" | "json";
   logLevel: LogLevel;
   logMaxLines: number;
+  /** Enabled log categories; undefined = all enabled (default). */
+  logCategories?: LogCategory[];
   proxied?: boolean;
   healthcheckUrl?: string;
   allowMultipleInstances?: boolean;
@@ -252,6 +269,7 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logFormat: (env.CDDS_LOG_FORMAT ?? "text").toLowerCase() as "text" | "json",
     logLevel: logLevelRaw as LogLevel,
     logMaxLines: parseNumberOrNaN(env.CDDS_LOG_MAX_LINES, "1000"),
+    logCategories: parseLogCategories(env.CDDS_LOG_CATEGORIES),
     proxied: env.CDDS_PROXIED?.toLowerCase() === "true",
     healthcheckUrl: env.CDDS_HEALTHCHECK_URL?.trim() ? env.CDDS_HEALTHCHECK_URL.trim() : undefined,
     allowMultipleInstances: ["true", "1", "yes"].includes((env.CDDS_ALLOW_MULTIPLE_INSTANCES ?? "").toLowerCase()),
@@ -306,6 +324,12 @@ export function validateConfig(config: CloudflareConfig): void {
   }
   if (!Number.isFinite(config.logMaxLines) || config.logMaxLines < 1) {
     throw new Error("CDDS_LOG_MAX_LINES must be a positive number");
+  }
+  if (config.logCategories) {
+    const unknown = config.logCategories.filter((c) => !(LOG_CATEGORIES as readonly string[]).includes(c));
+    if (unknown.length > 0) {
+      throw new Error(`Unknown log categories: ${unknown.join(", ")} (valid: ${LOG_CATEGORIES.join(", ")})`);
+    }
   }
   if (config.logEndpoint) {
     try {
