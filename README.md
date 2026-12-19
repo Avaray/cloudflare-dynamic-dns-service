@@ -76,7 +76,7 @@ When you run `cdds`, you will be greeted by an interactive menu with the followi
 | `cdds start --allow-multiple` | Run even if another CDDS instance is already running (single-instance lock is on by default)        |
 | `cdds daemon`                 | Run the DDNS updater in the **background** (detached process)                                       |
 | `cdds stop`                   | Stop the background daemon                                                                          |
-| `cdds status`                 | Show daemon and installed-service status (`--json` supported)                                       |
+| `cdds status`                 | Show daemon (incl. its config file path) and installed-service status (`--json` supported)          |
 | `cdds check`                  | Validate configuration and probe credentials, zones and IP (`--json` supported, exit 1 on failure)  |
 | `cdds logs`                   | Show daemon logs (`-f` follow, `-n <lines>`, `--systemd`, `--file <path>`)                          |
 | `cdds config`                 | Scriptable config access: `list` / `get` / `set` / `unset` (secrets masked unless `--show-secrets`) |
