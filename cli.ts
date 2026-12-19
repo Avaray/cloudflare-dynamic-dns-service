@@ -294,8 +294,18 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 					return;
 				}
 				if (key.ctrl && key.name === 'd') {
-					value = '';
-					process.stdout.write(`\r\x1b[2K${prefix}`);
+					if (currentDefault) {
+						// Clearing a pre-filled secret must also drop the stored
+						// default (and re-render as "(empty)"), like the plain
+						// prompts do — otherwise Enter silently restores it and
+						// the header keeps showing "(hidden)" for an empty value.
+						currentDefault = '';
+						cleanupMasked();
+						setImmediate(startPrompt);
+					} else {
+						value = '';
+						process.stdout.write(`\r\x1b[2K${prefix}`);
+					}
 					return;
 				}
 				if (key.name === 'return' || key.name === 'enter') {

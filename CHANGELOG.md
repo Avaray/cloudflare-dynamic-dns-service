@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Direct `dist/main.js` startup**: Running the built `main.js` entry directly (e.g. `node dist/main.js`) silently exited without starting the daemon, because the bundled shared chunk reports `import.meta.main=false`. Entry detection now falls through to a resolved `argv[1]` check.
+- **Wizard — clearing a masked secret**: `Ctrl+D` in a masked prompt (API key, log endpoint) now clears the stored default and re-renders the field as `(empty)`, like the plain prompts. Previously the header kept showing `•••••••• (hidden)` and pressing Enter silently restored the old secret, so an emptied field looked filled.
 
 ---
 
