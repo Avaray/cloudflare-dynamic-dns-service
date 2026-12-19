@@ -38,7 +38,7 @@ describe("Cloudflare DDNS Utils", () => {
       dryRun: false,
       checkIntervalMinutes: 5,
     };
-    
+
     // Should not throw
     expect(() => validateConfig(validConfig)).not.toThrow();
   });
@@ -60,10 +60,8 @@ describe("Cloudflare DDNS Utils", () => {
       dryRun: false,
       checkIntervalMinutes: 5,
     };
-    
-    expect(() => validateConfig(invalidConfig)).toThrow(
-      "Please set your Cloudflare email (CDDS_EMAIL environment variable) when using API key"
-    );
+
+    expect(() => validateConfig(invalidConfig)).toThrow("Please set your Cloudflare email (CDDS_EMAIL environment variable) when using API key");
   });
 
   test("validateConfig fails with missing API key", () => {
@@ -83,10 +81,8 @@ describe("Cloudflare DDNS Utils", () => {
       dryRun: false,
       checkIntervalMinutes: 5,
     };
-    
-    expect(() => validateConfig(invalidConfig)).toThrow(
-      "Please set your Cloudflare API key/token"
-    );
+
+    expect(() => validateConfig(invalidConfig)).toThrow("Please set your Cloudflare API key/token");
   });
 
   test("validateConfig fails with missing targets", () => {
@@ -106,10 +102,8 @@ describe("Cloudflare DDNS Utils", () => {
       dryRun: false,
       checkIntervalMinutes: 5,
     };
-    
-    expect(() => validateConfig(invalidConfig)).toThrow(
-      "Please set your target domain(s)"
-    );
+
+    expect(() => validateConfig(invalidConfig)).toThrow("Please set your target domain(s)");
   });
 
   test("validateConfig passes with valid ipType", () => {
@@ -128,13 +122,13 @@ describe("Cloudflare DDNS Utils", () => {
       logMaxLines: 1000,
       dryRun: false,
       checkIntervalMinutes: 5,
-      ipType: "ipv4"
+      ipType: "ipv4",
     };
     expect(() => validateConfig(validConfigIpv4)).not.toThrow();
 
     const validConfigIpv6: CloudflareConfig = {
       ...validConfigIpv4,
-      ipType: "ipv6"
+      ipType: "ipv6",
     };
     expect(() => validateConfig(validConfigIpv6)).not.toThrow();
   });
@@ -151,12 +145,10 @@ describe("Cloudflare DDNS Utils", () => {
       logConsole: false,
       dryRun: false,
       checkIntervalMinutes: 5,
-      ipType: "invalid_type" // ts-ignore would be needed, but we cast to any for runtime test
+      ipType: "invalid_type", // ts-ignore would be needed, but we cast to any for runtime test
     } as any;
-    
-    expect(() => validateConfig(invalidConfig)).toThrow(
-      "IP Type must be one of: 'ipv4', 'ipv6', 'both'"
-    );
+
+    expect(() => validateConfig(invalidConfig)).toThrow("IP Type must be one of: 'ipv4', 'ipv6', 'both'");
   });
 });
 
@@ -175,12 +167,17 @@ describe("pickKeeperRecord", () => {
 
 describe("CloudflareDDNS zone discovery and reads (stubbed fetch)", () => {
   const originalFetch = globalThis.fetch;
-  afterEach(() => { globalThis.fetch = originalFetch; });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
 
-  const makeDdns = () => new CloudflareDDNS(buildConfig({
-    CDDS_API_KEY: "some_token_value",
-    CDDS_TARGETS: "home.example.com",
-  }) as CloudflareConfig);
+  const makeDdns = () =>
+    new CloudflareDDNS(
+      buildConfig({
+        CDDS_API_KEY: "some_token_value",
+        CDDS_TARGETS: "home.example.com",
+      }) as CloudflareConfig,
+    );
   const jsonResponse = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 
   test("zone discovery never queries the bare TLD and finds the apex zone", async () => {

@@ -2,11 +2,7 @@ import gip from "gip";
 import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import {
-  applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath,
-  logPassesFilter, formatTimestamp, LineBuffer, isCddsProcess,
-  type CloudflareConfig, type LogLevel,
-} from "./config.ts";
+import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, logPassesFilter, formatTimestamp, LineBuffer, isCddsProcess, type CloudflareConfig, type LogLevel } from "./config.ts";
 
 applyEarlyEnvArg();
 loadDotEnv();
@@ -40,10 +36,7 @@ export interface InstanceLock {
  * Returns null when a live CDDS process already holds it. Stale locks (dead or
  * recycled PID) are reclaimed. `probePid` is injectable for tests.
  */
-export function acquireInstanceLock(
-  lockPath: string,
-  probePid: (pid: number) => boolean = isCddsProcess,
-): InstanceLock | null {
+export function acquireInstanceLock(lockPath: string, probePid: (pid: number) => boolean = isCddsProcess): InstanceLock | null {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       writeFileSync(lockPath, String(process.pid), { encoding: "utf8", flag: "wx" });
@@ -59,7 +52,9 @@ export function acquireInstanceLock(
       if (e?.code !== "EEXIST") throw e;
       const holder = parseInt(readFileSync(lockPath, "utf8").trim(), 10);
       if (Number.isFinite(holder) && probePid(holder)) return null;
-      try { unlinkSync(lockPath); } catch {}
+      try {
+        unlinkSync(lockPath);
+      } catch {}
     }
   }
   return null;
@@ -123,9 +118,7 @@ class CloudflareDDNS {
 
   /** Verify the configured credentials against the Cloudflare API (used by `cdds check`). */
   public async checkCredentials(): Promise<boolean> {
-    const url = this.config.apiKeyType === "token"
-      ? "https://api.cloudflare.com/client/v4/user/tokens/verify"
-      : "https://api.cloudflare.com/client/v4/zones?per_page=1";
+    const url = this.config.apiKeyType === "token" ? "https://api.cloudflare.com/client/v4/user/tokens/verify" : "https://api.cloudflare.com/client/v4/zones?per_page=1";
     const response = await this.cfFetch(url, { method: "GET", headers: this.getAuthHeaders() });
     const data = await this.cfJson<{ success: boolean }>(response).catch(() => ({ success: false }));
     return response.ok && data.success;
@@ -203,8 +196,6 @@ class CloudflareDDNS {
     }
   }
 
-
-
   // Get current external IP using gip
   private async getCurrentIP(): Promise<{ ipv4: string | null; ipv6: string | null }> {
     const result: { ipv4: string | null; ipv6: string | null } = { ipv4: null, ipv6: null };
@@ -225,9 +216,7 @@ class CloudflareDDNS {
       }
       return result;
     } catch (error) {
-      throw new Error(
-        `Failed to get current IP: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      throw new Error(`Failed to get current IP: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -277,13 +266,9 @@ class CloudflareDDNS {
         }
       }
 
-      throw new Error(
-        `Could not find any Cloudflare zone for domain: ${target}`,
-      );
+      throw new Error(`Could not find any Cloudflare zone for domain: ${target}`);
     } catch (error) {
-      throw new Error(
-        `Zone ID discovery failed for ${target}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      throw new Error(`Zone ID discovery failed for ${target}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -296,9 +281,7 @@ class CloudflareDDNS {
 
       if (!response.ok) {
         if (this.config.logs) {
-          console.log(
-            `API request failed for ${domain}: ${response.status} ${response.statusText}`,
-          );
+          console.log(`API request failed for ${domain}: ${response.status} ${response.statusText}`);
         }
         return null;
       }
@@ -307,9 +290,7 @@ class CloudflareDDNS {
 
       if (!data.success) {
         if (this.config.logs && data.errors.length > 0) {
-          console.log(
-            `Zone API error for ${domain}: ${data.errors.map((e) => e.message).join(", ")}`,
-          );
+          console.log(`Zone API error for ${domain}: ${data.errors.map((e) => e.message).join(", ")}`);
         }
         return null;
       }
@@ -317,9 +298,7 @@ class CloudflareDDNS {
       if (data.result.length > 0) {
         const zone = data.result[0];
         if (this.config.logs) {
-          console.log(
-            `Found zone: ${zone.name} (ID: ${zone.id}, Status: ${zone.status})`,
-          );
+          console.log(`Found zone: ${zone.name} (ID: ${zone.id}, Status: ${zone.status})`);
         }
         return zone.id;
       }
@@ -330,9 +309,7 @@ class CloudflareDDNS {
       return null;
     } catch (error) {
       if (this.config.logs) {
-        console.log(
-          `Error checking zone for ${domain}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        console.log(`Error checking zone for ${domain}: ${error instanceof Error ? error.message : String(error)}`);
       }
       return null;
     }
@@ -355,11 +332,7 @@ class CloudflareDDNS {
   }
 
   // Clean up duplicate records (keep the oldest one to minimize DNS churn)
-  private async cleanupDuplicateRecords(
-    target: string,
-    records: DNSRecord[],
-    recordType: "A" | "AAAA",
-  ): Promise<DNSRecord | null> {
+  private async cleanupDuplicateRecords(target: string, records: DNSRecord[], recordType: "A" | "AAAA"): Promise<DNSRecord | null> {
     if (records.length <= 1) {
       return records[0] || null;
     }
@@ -430,7 +403,7 @@ class CloudflareDDNS {
         this.targetInfos.push({
           target,
           zoneId,
-          ...(recordType === "A" ? { recordIdV4: record.id } : { recordIdV6: record.id })
+          ...(recordType === "A" ? { recordIdV4: record.id } : { recordIdV6: record.id }),
         });
       }
     }
@@ -439,11 +412,7 @@ class CloudflareDDNS {
   }
 
   // Create DNS record in Cloudflare (with duplicate check)
-  private async createDNSRecord(
-    target: string,
-    newIP: string,
-    recordType: "A" | "AAAA",
-  ): Promise<boolean> {
+  private async createDNSRecord(target: string, newIP: string, recordType: "A" | "AAAA"): Promise<boolean> {
     try {
       // Ensure we have a zone ID for this target
       const zoneId = await this.getZoneId(target);
@@ -451,7 +420,8 @@ class CloudflareDDNS {
       const url = `https://api.cloudflare.com/client/v4/zones/${zoneId}/dns_records`;
 
       const createData = {
-        type: recordType,   name: target,
+        type: recordType,
+        name: target,
         content: newIP,
         ttl: this.config.ttl,
         proxied: this.config.proxied ?? false,
@@ -474,40 +444,33 @@ class CloudflareDDNS {
 
       if (!data.success) {
         // Check if error is because record already exists
-        const existsError = data.errors.some((e) =>
-          e.message.toLowerCase().includes("already exists") ||
-          e.code === 81057
-        );
+        const existsError = data.errors.some((e) => e.message.toLowerCase().includes("already exists") || e.code === 81057);
 
         if (existsError) {
           if (this.config.logs) {
-            console.log(
-              `Record already exists for ${target}, attempting to update...`,
-            );
+            console.log(`Record already exists for ${target}, attempting to update...`);
           }
           return await this.updateDNSRecord(target, newIP, recordType);
         }
 
-        throw new Error(
-          `Failed to create DNS record for ${target}: ${data.errors.map((e) => e.message).join(", ")}`,
-        );
+        throw new Error(`Failed to create DNS record for ${target}: ${data.errors.map((e) => e.message).join(", ")}`);
       }
 
       const newRecord = data.result as DNSRecord;
 
       // Cache the new record ID
       const existingInfo = this.targetInfos.find((info) => info.target === target);
-        if (existingInfo) {
-          if (recordType === "A") existingInfo.recordIdV4 = newRecord.id;
-          else existingInfo.recordIdV6 = newRecord.id;
-          existingInfo.zoneId = zoneId;
-        } else {
-          this.targetInfos.push({
-            target,
-            zoneId,
-            ...(recordType === "A" ? { recordIdV4: newRecord.id } : { recordIdV6: newRecord.id }),
-          });
-        }
+      if (existingInfo) {
+        if (recordType === "A") existingInfo.recordIdV4 = newRecord.id;
+        else existingInfo.recordIdV6 = newRecord.id;
+        existingInfo.zoneId = zoneId;
+      } else {
+        this.targetInfos.push({
+          target,
+          zoneId,
+          ...(recordType === "A" ? { recordIdV4: newRecord.id } : { recordIdV6: newRecord.id }),
+        });
+      }
 
       if (this.config.logs) {
         console.log(`DNS record created successfully: ${target} → ${newIP}`);
@@ -515,29 +478,20 @@ class CloudflareDDNS {
       return true;
     } catch (error) {
       if (this.config.logs) {
-        console.error(
-          `Error creating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        console.error(`Error creating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
       }
       return false;
     }
   }
 
   // Update DNS record in Cloudflare
-  private async updateDNSRecord(
-    target: string,
-    newIP: string,
-    recordType: "A" | "AAAA",
-    existingRecord?: DNSRecord,
-  ): Promise<boolean> {
+  private async updateDNSRecord(target: string, newIP: string, recordType: "A" | "AAAA", existingRecord?: DNSRecord): Promise<boolean> {
     try {
       // Use the already-fetched record if provided, otherwise fetch it
-      const record = existingRecord ?? await this.getDNSRecord(target, recordType);
+      const record = existingRecord ?? (await this.getDNSRecord(target, recordType));
       if (!record) {
         if (this.config.logs) {
-          console.log(
-            `No existing record found for ${target}, creating new one...`,
-          );
+          console.log(`No existing record found for ${target}, creating new one...`);
         }
         return await this.createDNSRecord(target, newIP, recordType);
       }
@@ -571,9 +525,7 @@ class CloudflareDDNS {
       const data = await this.cfJson<CloudflareResponse>(response);
 
       if (!data.success) {
-        throw new Error(
-          `Failed to update DNS record for ${target}: ${data.errors.map((e) => e.message).join(", ")}`,
-        );
+        throw new Error(`Failed to update DNS record for ${target}: ${data.errors.map((e) => e.message).join(", ")}`);
       }
 
       if (this.config.logs) {
@@ -582,20 +534,14 @@ class CloudflareDDNS {
       return true;
     } catch (error) {
       if (this.config.logs) {
-        console.error(
-          `Error updating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        console.error(`Error updating DNS record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
       }
       return false;
     }
   }
 
   /** Query one DNS-over-HTTPS provider; returns the answer IPs, or null when unreachable. */
-  private async queryDoH(
-    provider: { name: string; url: string },
-    target: string,
-    recordType: "A" | "AAAA",
-  ): Promise<string[] | null> {
+  private async queryDoH(provider: { name: string; url: string }, target: string, recordType: "A" | "AAAA"): Promise<string[] | null> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5000);
     const onAbort = () => controller.abort();
@@ -626,12 +572,7 @@ class CloudflareDDNS {
    * public resolvers only ever see Cloudflare edge IPs for them. If every DoH
    * provider is unreachable, the API result is trusted.
    */
-  private async verifyDNSUpdate(
-    target: string,
-    expectedIP: string,
-    recordType: "A" | "AAAA",
-    maxRetries: number = 5,
-  ): Promise<boolean> {
+  private async verifyDNSUpdate(target: string, expectedIP: string, recordType: "A" | "AAAA", maxRetries: number = 5): Promise<boolean> {
     if (this.config.dryRun) return true;
 
     let apiOk = false;
@@ -678,9 +619,7 @@ class CloudflareDDNS {
     let sawAnswer = false;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (this.activeSignal?.aborted) return false;
-      const results = await Promise.all(
-        providers.map(async (p) => ({ provider: p.name, ips: await this.queryDoH(p, target, recordType) })),
-      );
+      const results = await Promise.all(providers.map(async (p) => ({ provider: p.name, ips: await this.queryDoH(p, target, recordType) })));
       if (results.some((r) => r.ips !== null)) sawAnswer = true;
       const matched = results.filter((r) => r.ips?.includes(expectedIP)).map((r) => r.provider);
       if (matched.length > 0) {
@@ -712,9 +651,19 @@ class CloudflareDDNS {
   // Utility function for sleeping; resolves early when the cycle is aborted.
   private sleep(ms: number, signal: AbortSignal | undefined = this.activeSignal): Promise<void> {
     return new Promise((resolve) => {
-      if (signal?.aborted) { resolve(); return; }
+      if (signal?.aborted) {
+        resolve();
+        return;
+      }
       const timer = setTimeout(resolve, ms);
-      signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+      signal?.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
     });
   }
 
@@ -736,7 +685,7 @@ class CloudflareDDNS {
       }
 
       // Only the configured address family is managed; the other family's records are left untouched.
-      const typesToProcess: Array<{ type: "A" | "AAAA", ip: string | null }> = [];
+      const typesToProcess: Array<{ type: "A" | "AAAA"; ip: string | null }> = [];
       if (this.config.ipType === "ipv4" || this.config.ipType === "both") {
         typesToProcess.push({ type: "A", ip: this.currentIP.ipv4 });
       }
@@ -750,83 +699,75 @@ class CloudflareDDNS {
           continue;
         }
 
-       try {
-        const dnsRecord = await this.getDNSRecord(target, type);
+        try {
+          const dnsRecord = await this.getDNSRecord(target, type);
 
-        if (!dnsRecord) {
-          if (this.config.logs) {
-            console.log(
-              `DNS ${type} record not found for ${target}, creating new record...`,
-            );
+          if (!dnsRecord) {
+            if (this.config.logs) {
+              console.log(`DNS ${type} record not found for ${target}, creating new record...`);
+            }
+            const createSuccess = await this.createDNSRecord(target, ip, type);
+            if (!createSuccess) {
+              this.cycleErrorCount++;
+              if (this.config.logs) {
+                console.error(`Failed to create ${type} record for ${target}`);
+              }
+            } else {
+              // Verify the record was created
+              await this.verifyDNSUpdate(target, ip, type);
+            }
+            continue;
           }
-          const createSuccess = await this.createDNSRecord(
-            target,
-            ip,
-            type,
-          );
-          if (!createSuccess) {
+
+          const dnsIP = dnsRecord.content;
+          const dnsProxied = dnsRecord.proxied;
+          const configProxied = this.config.proxied ?? false;
+          if (this.config.logs) {
+            console.log(`DNS ${type} record IP for ${target}: ${dnsIP} (proxied: ${dnsProxied})`);
+          }
+
+          // Check if update is needed (IP or proxied status changed)
+          const ipChanged = ip !== dnsIP;
+          const proxiedChanged = dnsProxied !== configProxied;
+
+          if (!ipChanged && !proxiedChanged) {
+            if (this.config.logs) {
+              console.log(`No update needed for ${target} - ${type} IP and proxy status match`);
+            }
+            continue;
+          }
+
+          if (ipChanged) {
+            this.logIpChange(`IP address changed for ${target} (${type}): ${dnsIP} → ${ip}`);
+          }
+          if (this.config.logs) {
+            if (proxiedChanged) {
+              console.log(`Proxy status changed for ${target}: ${dnsProxied} → ${configProxied}`);
+            }
+            console.log(`Updating DNS ${type} record for ${target}...`);
+          }
+
+          // Update DNS record, passing the already-fetched record to avoid redundant API call
+          const updateSuccess = await this.updateDNSRecord(target, ip, type, dnsRecord);
+          if (!updateSuccess) {
             this.cycleErrorCount++;
             if (this.config.logs) {
-              console.error(`Failed to create ${type} record for ${target}`);
+              console.error(`Failed to update DNS ${type} record for ${target}`);
             }
           } else {
-            // Verify the record was created
             await this.verifyDNSUpdate(target, ip, type);
           }
-          continue;
-        }
-
-        const dnsIP = dnsRecord.content;
-        const dnsProxied = dnsRecord.proxied;
-        const configProxied = this.config.proxied ?? false;
-        if (this.config.logs) {
-          console.log(`DNS ${type} record IP for ${target}: ${dnsIP} (proxied: ${dnsProxied})`);
-        }
-
-        // Check if update is needed (IP or proxied status changed)
-        const ipChanged = ip !== dnsIP;
-        const proxiedChanged = dnsProxied !== configProxied;
-
-        if (!ipChanged && !proxiedChanged) {
-          if (this.config.logs) {
-            console.log(`No update needed for ${target} - ${type} IP and proxy status match`);
-          }
-          continue;
-        }
-
-        if (ipChanged) {
-          this.logIpChange(`IP address changed for ${target} (${type}): ${dnsIP} → ${ip}`);
-        }
-        if (this.config.logs) {
-          if (proxiedChanged) {
-            console.log(`Proxy status changed for ${target}: ${dnsProxied} → ${configProxied}`);
-          }
-          console.log(`Updating DNS ${type} record for ${target}...`);
-        }
-
-        // Update DNS record, passing the already-fetched record to avoid redundant API call
-        const updateSuccess = await this.updateDNSRecord(target, ip, type, dnsRecord);
-        if (!updateSuccess) {
+        } catch (error) {
           this.cycleErrorCount++;
           if (this.config.logs) {
-            console.error(`Failed to update DNS ${type} record for ${target}`);
+            console.error(`Error updating ${type} record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
           }
-        } else {
-          await this.verifyDNSUpdate(target, ip, type);
         }
-       } catch (error) {
-         this.cycleErrorCount++;
-         if (this.config.logs) {
-           console.error(`Error updating ${type} record for ${target}: ${error instanceof Error ? error.message : String(error)}`);
-         }
-       }
       }
     } catch (error) {
       this.cycleErrorCount++;
       if (this.config.logs) {
-        console.error(
-          `Error in update cycle for ${target}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        console.error(`Error in update cycle for ${target}: ${error instanceof Error ? error.message : String(error)}`);
       }
     }
   }
@@ -868,14 +809,14 @@ class CloudflareDDNS {
     } catch (error) {
       this.cycleErrorCount++;
       if (this.config.logs) {
-        console.error(
-          `Error in update cycle: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        console.error(`Error in update cycle: ${error instanceof Error ? error.message : String(error)}`);
       }
     } finally {
       this.activeSignal = undefined;
       if (!signal?.aborted) {
-        try { this.cycleEndHandler?.(this.cycleErrorCount === 0); } catch {}
+        try {
+          this.cycleEndHandler?.(this.cycleErrorCount === 0);
+        } catch {}
       }
     }
   }
@@ -885,11 +826,7 @@ class CloudflareDDNS {
     const intervalMinutes = this.config.checkIntervalMinutes!;
     if (this.config.logs) {
       console.log("─".repeat(50));
-      console.log(
-        `Starting Cloudflare DDNS service for ${this.config.targets.length} target${
-          this.config.targets.length > 1 ? "s" : ""
-        }`,
-      );
+      console.log(`Starting Cloudflare DDNS service for ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""}`);
       console.log(`Targets: ${this.config.targets.join(", ")}`);
       console.log(`Update interval: ${intervalMinutes} minutes`);
       console.log(`Zone ID: ${this.config.zoneId || "Auto-discover"}`);
@@ -907,19 +844,21 @@ class CloudflareDDNS {
 
     // Keep the process running
     if (this.config.logs) {
-      console.log(
-        `Service started. Monitoring ${this.config.targets.length} target${
-          this.config.targets.length > 1 ? "s" : ""
-        } every ${intervalMinutes} minutes...`,
-      );
-
+      console.log(`Service started. Monitoring ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""} every ${intervalMinutes} minutes...`);
     }
 
     // Sequential loop — next check starts only after previous one completes
     while (!signal?.aborted) {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, intervalMinutes * 60 * 1000);
-        signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+        signal?.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
       });
       if (signal?.aborted) break;
       if (this.config.logs) {
@@ -949,7 +888,7 @@ export function getConfig(): CloudflareConfig {
 // (Configuration is built by getConfig() above from config.ts)
 
 // (validateConfig lives in config.ts)
-  
+
 export { CloudflareDDNS };
 
 // Main execution
@@ -989,10 +928,14 @@ export async function startDaemon() {
     fileQueue = fileQueue.then(op).catch(() => {});
   };
   if (config.logFile) {
-    fsp.readFile(logFilePath, "utf8")
+    fsp
+      .readFile(logFilePath, "utf8")
       .then((text) => {
         if (lineBuffer.length === 0) {
-          for (const line of text.split("\n").filter((l) => l.length > 0).slice(-config.logMaxLines)) {
+          for (const line of text
+            .split("\n")
+            .filter((l) => l.length > 0)
+            .slice(-config.logMaxLines)) {
             lineBuffer.push(line);
           }
         }
@@ -1003,7 +946,11 @@ export async function startDaemon() {
   function formatArg(a: any): string {
     if (typeof a === "string") return a;
     if (a instanceof Error) return a.stack || a.message;
-    try { return JSON.stringify(a) ?? String(a); } catch { return String(a); }
+    try {
+      return JSON.stringify(a) ?? String(a);
+    } catch {
+      return String(a);
+    }
   }
 
   function writeLog(level: LogLevel, tag: string, args: any[]) {
@@ -1048,10 +995,7 @@ export async function startDaemon() {
       const lineToAppend = fileOut;
       // Rewrite from the in-memory buffer only periodically (every 100 lines at
       // the cap) instead of re-reading the whole file synchronously.
-      const rewriteSnapshot =
-        lineBuffer.length >= config.logMaxLines && linesSinceRewrite > 100
-          ? lineBuffer.toArray().join("\n") + "\n"
-          : null;
+      const rewriteSnapshot = lineBuffer.length >= config.logMaxLines && linesSinceRewrite > 100 ? lineBuffer.toArray().join("\n") + "\n" : null;
       if (rewriteSnapshot !== null) linesSinceRewrite = 0;
       enqueueFileOp(async () => {
         await fsp.appendFile(logFilePath, lineToAppend + "\n", "utf8");
@@ -1063,10 +1007,9 @@ export async function startDaemon() {
 
     const endpoint = config.logEndpoint;
     if (passesEndpoint && endpoint) {
-
       const isDiscord = endpoint.includes("discord.com/api/webhooks");
       let payload: any;
-      
+
       if (isDiscord) {
         const msg = (config.discordMessageFormat || "**[{level}]** {message}")
           .replace(/{level}/gi, level.toUpperCase())
@@ -1085,7 +1028,9 @@ export async function startDaemon() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
         signal: epController.signal,
-      }).catch(() => {}).finally(() => clearTimeout(epTimer));
+      })
+        .catch(() => {})
+        .finally(() => clearTimeout(epTimer));
     }
   }
 
@@ -1165,10 +1110,10 @@ export async function startDaemon() {
 const isMain = (() => {
   try {
     // Bun
-    if (typeof (import.meta as any).main === 'boolean') return (import.meta as any).main;
+    if (typeof (import.meta as any).main === "boolean") return (import.meta as any).main;
     // Node.js ESM
     const currentFile = fileURLToPath(import.meta.url);
-    return process.argv[1] === currentFile || process.argv[1]?.endsWith('/dist/main.js') || process.argv[1]?.endsWith('\\dist\\main.js');
+    return process.argv[1] === currentFile || process.argv[1]?.endsWith("/dist/main.js") || process.argv[1]?.endsWith("\\dist\\main.js");
   } catch {
     return false;
   }

@@ -13,12 +13,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import {
-	validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType,
-	getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp,
-	pidLooksLikeCdds, isCddsProcess, readProcessCmdline,
-	type CloudflareConfig,
-} from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -26,12 +21,12 @@ const isWindows = process.platform === 'win32';
 
 // Early --env and --debug detection
 {
-	const envIdx = process.argv.findIndex(a => a === '--env' || a === '-e');
+	const envIdx = process.argv.findIndex((a) => a === '--env' || a === '-e');
 	if (envIdx !== -1 && process.argv[envIdx + 1]) {
 		process.env.CDDS_ENV_PATH = resolve(process.argv[envIdx + 1]);
 	}
-	
-	const debugIdx = process.argv.findIndex(a => a === '--debug' || a === '-d');
+
+	const debugIdx = process.argv.findIndex((a) => a === '--debug' || a === '-d');
 	if (debugIdx !== -1) {
 		process.env.CDDS_DEBUG = 'true';
 	}
@@ -39,7 +34,7 @@ const isWindows = process.platform === 'win32';
 
 export const debugLog = (msg: string | Error) => {
 	if (process.env.CDDS_DEBUG === 'true') {
-		const text = msg instanceof Error ? (msg.stack || msg.message) : msg;
+		const text = msg instanceof Error ? msg.stack || msg.message : msg;
 		console.log(`\x1b[90m[DEBUG] ${text}\x1b[0m`);
 	}
 };
@@ -64,28 +59,28 @@ export interface RuntimeInfo {
 export function detectRuntime(): RuntimeInfo {
 	const isSudo = !!process.env.SUDO_USER;
 	const sudoUser = process.env.SUDO_USER || null;
-	
+
 	let engine: 'node' | 'bun' | 'deno' = 'node';
 	if (typeof process.versions.bun !== 'undefined') {
 		engine = 'bun';
 	} else if (typeof (globalThis as any).Deno !== 'undefined') {
 		engine = 'deno';
 	}
-	
+
 	let execPath = process.execPath;
 	try {
 		execPath = realpathSync(execPath);
 	} catch (e) {
 		// Ignore if realpath fails
 	}
-	
+
 	if (engine === 'deno' && !execPath) execPath = 'deno';
-	
+
 	let servicePrefix = '';
 	let serviceArgs = '';
 	let fullCommand = execPath;
 	let commandTokens: string[] = [execPath];
-	
+
 	if (engine === 'node') {
 		servicePrefix = '/usr/bin/env node';
 		fullCommand = servicePrefix;
@@ -97,7 +92,11 @@ export function detectRuntime(): RuntimeInfo {
 	} else if (engine === 'bun') {
 		if (execPath.includes('node') || execPath.endsWith('node.exe')) {
 			try {
-				execPath = runFile(isWindows ? 'where' : 'which', ['bun'], { encoding: "utf8" }).toString().trim().split('\n')[0].trim();
+				execPath = runFile(isWindows ? 'where' : 'which', ['bun'], { encoding: 'utf8' })
+					.toString()
+					.trim()
+					.split('\n')[0]
+					.trim();
 			} catch {
 				execPath = 'bun';
 			}
@@ -109,8 +108,12 @@ export function detectRuntime(): RuntimeInfo {
 	return { engine, execPath, servicePrefix, serviceArgs, fullCommand, commandTokens, isSudo, sudoUser };
 }
 
-
-export const parseVer = (v: string) => v.replace(/^v/, '').split('-')[0].split('.').map((p) => parseInt(p, 10) || 0);
+export const parseVer = (v: string) =>
+	v
+		.replace(/^v/, '')
+		.split('-')[0]
+		.split('.')
+		.map((p) => parseInt(p, 10) || 0);
 
 const parseVerFull = (v: string) => {
 	const [core, ...preParts] = v.replace(/^v/, '').split('-');
@@ -135,8 +138,10 @@ export const isNewer = (a: string, b: string): boolean => {
 		if (y === undefined) return true;
 		const xn = /^\d+$/.test(x) ? Number(x) : null;
 		const yn = /^\d+$/.test(y) ? Number(y) : null;
-		if (xn !== null && yn !== null) { if (xn !== yn) return xn > yn; }
-		else if (xn !== null) return false; // numeric identifiers rank below alphanumeric
+		if (xn !== null && yn !== null) {
+			if (xn !== yn) return xn > yn;
+		} else if (xn !== null)
+			return false; // numeric identifiers rank below alphanumeric
 		else if (yn !== null) return true;
 		else if (x !== y) return x > y;
 	}
@@ -145,11 +150,14 @@ export const isNewer = (a: string, b: string): boolean => {
 
 /** This module's on-disk path, decoded (handles spaces and Windows drive letters via fileURLToPath). */
 export const getScriptPath = (): string => {
-	try { return fileURLToPath(import.meta.url); } catch { return process.argv[1]; }
+	try {
+		return fileURLToPath(import.meta.url);
+	} catch {
+		return process.argv[1];
+	}
 };
 
-export const xmlEscape = (s: string): string =>
-	s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+export const xmlEscape = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
 /** Quote one token for a systemd ExecStart line. */
 export const systemdQuote = (s: string): string => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
@@ -188,11 +196,20 @@ export function actionRequiresConfig(manager: string, action: string): boolean {
 	}
 }
 
-const fileExists = async (path: string) => { try { await fsPromises.access(path); return true; } catch { return false; } };
+const fileExists = async (path: string) => {
+	try {
+		await fsPromises.access(path);
+		return true;
+	} catch {
+		return false;
+	}
+};
 
 const logMessage = (msg: string) => {
 	const line = `[${formatTimestamp()}] ${msg}\n`;
-	try { appendFileSync(resolve(getLogDir(), 'cli-manager.log'), line); } catch (e) {}
+	try {
+		appendFileSync(resolve(getLogDir(), 'cli-manager.log'), line);
+	} catch (e) {}
 };
 
 // Console UI Helpers (Zero Dependencies)
@@ -238,11 +255,30 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 			};
 			const onKey = (str: string, key: any) => {
 				if (!key) return;
-				if (key.ctrl && key.name === 'c') { cleanupMasked(); process.exit(130); }
-				if (allowSaveAction && key.ctrl && key.name === 's') { cleanupMasked(); reject(new Error('SAVE_AND_RETURN')); return; }
-				if (allowSaveAction && key.ctrl && key.name === 'left') { cleanupMasked(); reject(new Error('BACK')); return; }
-				if (allowSaveAction && key.ctrl && key.name === 'right') { cleanupMasked(); reject(new Error('FORWARD')); return; }
-				if (key.ctrl && key.name === 'd') { value = ''; process.stdout.write(`\r\x1b[2K${prefix}`); return; }
+				if (key.ctrl && key.name === 'c') {
+					cleanupMasked();
+					process.exit(130);
+				}
+				if (allowSaveAction && key.ctrl && key.name === 's') {
+					cleanupMasked();
+					reject(new Error('SAVE_AND_RETURN'));
+					return;
+				}
+				if (allowSaveAction && key.ctrl && key.name === 'left') {
+					cleanupMasked();
+					reject(new Error('BACK'));
+					return;
+				}
+				if (allowSaveAction && key.ctrl && key.name === 'right') {
+					cleanupMasked();
+					reject(new Error('FORWARD'));
+					return;
+				}
+				if (key.ctrl && key.name === 'd') {
+					value = '';
+					process.stdout.write(`\r\x1b[2K${prefix}`);
+					return;
+				}
 				if (key.name === 'return' || key.name === 'enter') {
 					cleanupMasked();
 					resolve(value.trim() || currentDefault);
@@ -266,7 +302,10 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 
 		const startPrompt = () => {
 			render();
-			if (secret && process.stdin.isTTY) { startMasked(); return; }
+			if (secret && process.stdin.isTTY) {
+				startMasked();
+				return;
+			}
 			const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 			rl.on('SIGINT', () => {
 				process.stdin.removeListener('keypress', onKeyPress);
@@ -312,8 +351,6 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 	});
 };
 
-
-
 type SelectItem = { label: string; value: string; disabled?: boolean };
 const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false): Promise<string> => {
 	return new Promise((resolve, reject) => {
@@ -321,11 +358,11 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 		const firstEnabled = items.findIndex((item) => !item.disabled);
 		let selectedIndex = items[defaultIndex]?.disabled ? (firstEnabled >= 0 ? firstEnabled : 0) : defaultIndex;
 		let rl: readline.Interface | null = null;
-		
+
 		const renderMenu = () => {
 			process.stdout.write('\x1B[2J\x1B[0;0H'); // Clear and move to top
 			console.log(`\x1b[36m\x1b[1m${question}\x1b[0m`);
-			
+
 			const hints: string[] = [];
 			if (allowSaveAction) {
 				hints.push('Ctrl+←/→ to go Back/Next');
@@ -351,7 +388,10 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 			const len = items.length;
 			for (let i = 1; i <= len; i++) {
 				const candidate = (selectedIndex + direction * i + len) % len;
-				if (!items[candidate].disabled) { next = candidate; break; }
+				if (!items[candidate].disabled) {
+					next = candidate;
+					break;
+				}
 			}
 			selectedIndex = next;
 		};
@@ -475,7 +515,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		while (existingLines.length > 0 && existingLines[existingLines.length - 1].trim() === '') {
 			existingLines.pop();
 		}
-	} catch { }
+	} catch {}
 
 	let apiKey = existingVars['CDDS_API_KEY'] || initialConfig?.apiKey || '';
 	let apiKeyTypeChoice = (existingVars['CDDS_API_KEY_TYPE'] || 'auto').toLowerCase();
@@ -489,11 +529,11 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	let proxied = existingVars['CDDS_PROXIED'] || (initialConfig?.proxied ? 'true' : 'false');
 	let logConsole = existingVars['CDDS_LOG_CONSOLE'] || (initialConfig?.logConsole === false ? 'false' : 'true');
 	let logFile = existingVars['CDDS_LOG_FILE'] || 'false';
-	let logEndpoint = existingVars['CDDS_LOG_ENDPOINT'] || (initialConfig?.logEndpoint || 'false');
+	let logEndpoint = existingVars['CDDS_LOG_ENDPOINT'] || initialConfig?.logEndpoint || 'false';
 	let logEndpointLevel = existingVars['CDDS_LOG_ENDPOINT_LEVEL'] || initialConfig?.logEndpointLevel || 'ip_only';
 	let discordUsername = existingVars['CDDS_DISCORD_USERNAME'] || initialConfig?.discordUsername || 'Cloudflare DDNS';
 	let discordMessageFormat = existingVars['CDDS_DISCORD_MESSAGE_FORMAT'] || initialConfig?.discordMessageFormat || '**[{level}]** {message}';
-	
+
 	let systemdMode = existingVars['CDDS_SYSTEMD_MODE'] || process.env.CDDS_SYSTEMD_MODE || 'false';
 	let logFormat = existingVars['CDDS_LOG_FORMAT'] || initialConfig?.logFormat || 'text';
 	let logMaxLines = existingVars['CDDS_LOG_MAX_LINES'] || initialConfig?.logMaxLines?.toString() || '1000';
@@ -508,84 +548,230 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	let masterLogs = logs !== 'error' || logFile !== 'false' ? 'true' : 'false';
 
 	const steps: WizardStep[] = [
-		{ action: async () => { apiKey = await textPrompt('Cloudflare API Key / Token:', apiKey, true, true); } },
-		{ action: async () => {
-			apiKeyTypeChoice = await selectPrompt('API key type:', [
-				{ label: 'Auto-detect (recommended)', value: 'auto' },
-				{ label: 'Scoped API token', value: 'token' },
-				{ label: 'Global API key (requires email)', value: 'key' }
-			], apiKeyTypeChoice === 'token' ? 1 : (apiKeyTypeChoice === 'key' ? 2 : 0), true);
-		}},
+		{
+			action: async () => {
+				apiKey = await textPrompt('Cloudflare API Key / Token:', apiKey, true, true);
+			},
+		},
+		{
+			action: async () => {
+				apiKeyTypeChoice = await selectPrompt(
+					'API key type:',
+					[
+						{ label: 'Auto-detect (recommended)', value: 'auto' },
+						{ label: 'Scoped API token', value: 'token' },
+						{ label: 'Global API key (requires email)', value: 'key' },
+					],
+					apiKeyTypeChoice === 'token' ? 1 : apiKeyTypeChoice === 'key' ? 2 : 0,
+					true,
+				);
+			},
+		},
 		{
 			condition: () => resolveApiKeyType(apiKey, apiKeyTypeChoice) === 'key',
-			action: async () => { email = await textPrompt('Cloudflare Email (required for Global API Key):', email, true); },
-			onSkip: () => { email = ''; }
+			action: async () => {
+				email = await textPrompt('Cloudflare Email (required for Global API Key):', email, true);
+			},
+			onSkip: () => {
+				email = '';
+			},
 		},
-		{ action: async () => { targets = await textPrompt('Targets (comma separated, e.g. sub.domain.com):', targets, true); } },
-		{ action: async () => { zoneId = await textPrompt('Zone ID (Optional, leave empty for auto-discover):', zoneId, true); } },
-		{ action: async () => { ttl = await textPrompt('TTL in seconds:', ttl, true); } },
-		{ action: async () => { interval = await textPrompt('Check interval in minutes:', interval, true); } },
-		{ action: async () => {
-			ipType = await selectPrompt('IP Type to update:', [
-				{ label: 'IPv4 (A)', value: 'ipv4' },
-				{ label: 'IPv6 (AAAA)', value: 'ipv6' },
-				{ label: 'Both (A + AAAA)', value: 'both' }
-			], ipType === 'both' ? 2 : (ipType === 'ipv6' ? 1 : 0), true) as any;
-		}},
-		{ action: async () => {
-			proxied = await selectPrompt('Enable Cloudflare Proxy (Orange Cloud)?', [
-				{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }
-			], proxied === 'false' ? 1 : 0, true);
-		}},
-		{ action: async () => {
-			masterLogs = await selectPrompt('Do you want to enable logging?', [
-				{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }
-			], logs === 'error' && logFile === 'false' ? 1 : 0, true);
-		}},
+		{
+			action: async () => {
+				targets = await textPrompt('Targets (comma separated, e.g. sub.domain.com):', targets, true);
+			},
+		},
+		{
+			action: async () => {
+				zoneId = await textPrompt('Zone ID (Optional, leave empty for auto-discover):', zoneId, true);
+			},
+		},
+		{
+			action: async () => {
+				ttl = await textPrompt('TTL in seconds:', ttl, true);
+			},
+		},
+		{
+			action: async () => {
+				interval = await textPrompt('Check interval in minutes:', interval, true);
+			},
+		},
+		{
+			action: async () => {
+				ipType = (await selectPrompt(
+					'IP Type to update:',
+					[
+						{ label: 'IPv4 (A)', value: 'ipv4' },
+						{ label: 'IPv6 (AAAA)', value: 'ipv6' },
+						{ label: 'Both (A + AAAA)', value: 'both' },
+					],
+					ipType === 'both' ? 2 : ipType === 'ipv6' ? 1 : 0,
+					true,
+				)) as any;
+			},
+		},
+		{
+			action: async () => {
+				proxied = await selectPrompt(
+					'Enable Cloudflare Proxy (Orange Cloud)?',
+					[
+						{ label: 'Yes', value: 'true' },
+						{ label: 'No', value: 'false' },
+					],
+					proxied === 'false' ? 1 : 0,
+					true,
+				);
+			},
+		},
+		{
+			action: async () => {
+				masterLogs = await selectPrompt(
+					'Do you want to enable logging?',
+					[
+						{ label: 'Yes', value: 'true' },
+						{ label: 'No', value: 'false' },
+					],
+					logs === 'error' && logFile === 'false' ? 1 : 0,
+					true,
+				);
+			},
+		},
 		{
 			condition: () => masterLogs === 'true',
 			action: async () => {
-				logs = await selectPrompt('Log level:', [
-					{ label: 'Info (recommended)', value: 'info' },
-					{ label: 'Debug (verbose)', value: 'debug' },
-					{ label: 'Warn (warnings and errors only)', value: 'warn' },
-					{ label: 'Error (errors only)', value: 'error' },
-					{ label: 'IP changes only', value: 'ip_only' }
-				], ['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) >= 0 ? ['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) : 0, true) as string;
+				logs = (await selectPrompt(
+					'Log level:',
+					[
+						{ label: 'Info (recommended)', value: 'info' },
+						{ label: 'Debug (verbose)', value: 'debug' },
+						{ label: 'Warn (warnings and errors only)', value: 'warn' },
+						{ label: 'Error (errors only)', value: 'error' },
+						{ label: 'IP changes only', value: 'ip_only' },
+					],
+					['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) >= 0 ? ['info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logs) : 0,
+					true,
+				)) as string;
 			},
-			onSkip: () => { logs = 'error'; logConsole = 'false'; logFile = 'false'; logEndpoint = 'false'; }
+			onSkip: () => {
+				logs = 'error';
+				logConsole = 'false';
+				logFile = 'false';
+				logEndpoint = 'false';
+			},
 		},
-		{ condition: () => masterLogs === 'true', action: async () => { logConsole = await selectPrompt('Output logs to console?', [{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }], logConsole === 'true' ? 0 : 1, true); } },
-		{ condition: () => masterLogs === 'true', action: async () => { logFile = await selectPrompt('Save logs to a file (cdds.log)?', [{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }], logFile === 'true' ? 0 : 1, true); } },
-		{ condition: () => masterLogs === 'true', action: async () => {
-			logEndpoint = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', logEndpoint === 'false' ? '' : logEndpoint, true, true);
-			if (!logEndpoint) logEndpoint = 'false';
-		}},
+		{
+			condition: () => masterLogs === 'true',
+			action: async () => {
+				logConsole = await selectPrompt(
+					'Output logs to console?',
+					[
+						{ label: 'Yes', value: 'true' },
+						{ label: 'No', value: 'false' },
+					],
+					logConsole === 'true' ? 0 : 1,
+					true,
+				);
+			},
+		},
+		{
+			condition: () => masterLogs === 'true',
+			action: async () => {
+				logFile = await selectPrompt(
+					'Save logs to a file (cdds.log)?',
+					[
+						{ label: 'Yes', value: 'true' },
+						{ label: 'No', value: 'false' },
+					],
+					logFile === 'true' ? 0 : 1,
+					true,
+				);
+			},
+		},
+		{
+			condition: () => masterLogs === 'true',
+			action: async () => {
+				logEndpoint = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', logEndpoint === 'false' ? '' : logEndpoint, true, true);
+				if (!logEndpoint) logEndpoint = 'false';
+			},
+		},
 		{
 			condition: () => masterLogs === 'true' && logEndpoint !== 'false',
 			action: async () => {
-				logEndpointLevel = await selectPrompt('Log level for the endpoint (can differ from main log level):', [
-					{ label: 'Same as main log level', value: '' },
-					{ label: 'Info', value: 'info' },
-					{ label: 'Debug (verbose)', value: 'debug' },
-					{ label: 'Warn (warnings and errors only)', value: 'warn' },
-					{ label: 'Error (errors only)', value: 'error' },
-					{ label: 'IP changes only', value: 'ip_only' }
-				], ['', 'info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logEndpointLevel) >= 0 ? ['', 'info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logEndpointLevel) : 0, true) as string;
-			}
+				logEndpointLevel = (await selectPrompt(
+					'Log level for the endpoint (can differ from main log level):',
+					[
+						{ label: 'Same as main log level', value: '' },
+						{ label: 'Info', value: 'info' },
+						{ label: 'Debug (verbose)', value: 'debug' },
+						{ label: 'Warn (warnings and errors only)', value: 'warn' },
+						{ label: 'Error (errors only)', value: 'error' },
+						{ label: 'IP changes only', value: 'ip_only' },
+					],
+					['', 'info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logEndpointLevel) >= 0 ? ['', 'info', 'debug', 'warn', 'error', 'ip_only'].indexOf(logEndpointLevel) : 0,
+					true,
+				)) as string;
+			},
 		},
 		{
 			condition: () => masterLogs === 'true' && logEndpoint !== 'false' && logEndpoint.includes('discord.com/api/webhooks'),
-			action: async () => { discordUsername = await textPrompt('Discord bot username:', discordUsername, true); }
+			action: async () => {
+				discordUsername = await textPrompt('Discord bot username:', discordUsername, true);
+			},
 		},
 		{
 			condition: () => masterLogs === 'true' && logEndpoint !== 'false' && logEndpoint.includes('discord.com/api/webhooks'),
-			action: async () => { discordMessageFormat = await textPrompt('Discord message format (variables: {level}, {tag}, {timestamp}, {message}):', discordMessageFormat, true); }
+			action: async () => {
+				discordMessageFormat = await textPrompt('Discord message format (variables: {level}, {tag}, {timestamp}, {message}):', discordMessageFormat, true);
+			},
 		},
-		{ condition: () => process.env.CDDS_DEBUG === 'true', action: async () => { systemdMode = await selectPrompt('Enable Systemd Mode (disable file logging if journald is active)?', [{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }], systemdMode === 'true' ? 0 : 1, true); } },
-		{ condition: () => process.env.CDDS_DEBUG === 'true', action: async () => { logFormat = await selectPrompt('Log format:', [{ label: 'Text', value: 'text' }, { label: 'JSON', value: 'json' }], logFormat === 'json' ? 1 : 0, true); } },
-		{ condition: () => process.env.CDDS_DEBUG === 'true', action: async () => { logMaxLines = await textPrompt('Max log lines (before rotation):', logMaxLines, true); } },
-		{ condition: () => process.env.CDDS_DEBUG === 'true', action: async () => { debugMode = await selectPrompt('Enable CDDS_DEBUG permanently?', [{ label: 'Yes', value: 'true' }, { label: 'No', value: 'false' }], debugMode === 'true' ? 0 : 1, true); } }
+		{
+			condition: () => process.env.CDDS_DEBUG === 'true',
+			action: async () => {
+				systemdMode = await selectPrompt(
+					'Enable Systemd Mode (disable file logging if journald is active)?',
+					[
+						{ label: 'Yes', value: 'true' },
+						{ label: 'No', value: 'false' },
+					],
+					systemdMode === 'true' ? 0 : 1,
+					true,
+				);
+			},
+		},
+		{
+			condition: () => process.env.CDDS_DEBUG === 'true',
+			action: async () => {
+				logFormat = await selectPrompt(
+					'Log format:',
+					[
+						{ label: 'Text', value: 'text' },
+						{ label: 'JSON', value: 'json' },
+					],
+					logFormat === 'json' ? 1 : 0,
+					true,
+				);
+			},
+		},
+		{
+			condition: () => process.env.CDDS_DEBUG === 'true',
+			action: async () => {
+				logMaxLines = await textPrompt('Max log lines (before rotation):', logMaxLines, true);
+			},
+		},
+		{
+			condition: () => process.env.CDDS_DEBUG === 'true',
+			action: async () => {
+				debugMode = await selectPrompt(
+					'Enable CDDS_DEBUG permanently?',
+					[
+						{ label: 'Yes', value: 'true' },
+						{ label: 'No', value: 'false' },
+					],
+					debugMode === 'true' ? 0 : 1,
+					true,
+				);
+			},
+		},
 	];
 
 	let currentStep = 0;
@@ -597,12 +783,12 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			if (step.condition && !step.condition()) {
 				if (step.onSkip) step.onSkip();
 				currentStep += direction;
-				
+
 				// Handle going backwards out of bounds (shouldn't happen since first step is unconditional, but just in case)
 				if (currentStep < 0) currentStep = 0;
 				continue;
 			}
-			
+
 			try {
 				await step.action();
 				direction = 1;
@@ -658,7 +844,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		delete existingVars['CDDS_DISCORD_USERNAME'];
 		delete existingVars['CDDS_DISCORD_MESSAGE_FORMAT'];
 	}
-	
+
 	if (process.env.CDDS_DEBUG === 'true') {
 		existingVars['CDDS_SYSTEMD_MODE'] = systemdMode;
 		existingVars['CDDS_LOG_FORMAT'] = logFormat;
@@ -684,14 +870,14 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	try {
 		await fsPromises.mkdir(dirname(envPath), { recursive: true });
 		writeConfigFileAtomic(envPath, envContent);
-		logMessage("Generated .env file via Wizard.");
-		
+		logMessage('Generated .env file via Wizard.');
+
 		const action = await selectPrompt('Saved .env successfully! What do you want to do now?', [
 			{ label: 'Install as a service', value: 'install' },
 			{ label: 'Run temporarily (built-in daemon)', value: 'daemon' },
-			{ label: 'Return to main menu', value: 'menu' }
+			{ label: 'Return to main menu', value: 'menu' },
 		]);
-		
+
 		if (action === 'install') return 'install_prompt';
 		if (action === 'daemon') return 'daemon';
 		return 'menu';
@@ -709,7 +895,11 @@ let _pm2Cmd: string | null = null;
 // downloaded packages and stalled every CLI start, so it was removed.)
 const isPM2Available = (): boolean => {
 	if (_pm2Cmd) return true;
-	try { runFile(isWindows ? 'where' : 'which', ['pm2'], { stdio: 'ignore', timeout: 5000 }); _pm2Cmd = 'pm2'; return true; } catch {}
+	try {
+		runFile(isWindows ? 'where' : 'which', ['pm2'], { stdio: 'ignore', timeout: 5000 });
+		_pm2Cmd = 'pm2';
+		return true;
+	} catch {}
 	return false;
 };
 
@@ -717,12 +907,22 @@ const runPm2 = (args: string[], options: any = {}) => runFile(_pm2Cmd || 'pm2', 
 
 const isSystemdAvailable = (): boolean => {
 	if (isWindows) return false;
-	try { runFile('systemctl', ['--version'], { stdio: 'ignore', timeout: 5000 }); return true; } catch { return false; }
+	try {
+		runFile('systemctl', ['--version'], { stdio: 'ignore', timeout: 5000 });
+		return true;
+	} catch {
+		return false;
+	}
 };
 
 const isWindowsAdmin = (): boolean => {
 	if (!isWindows) return false;
-	try { runFile('net', ['session'], { stdio: 'ignore' }); return true; } catch { return false; }
+	try {
+		runFile('net', ['session'], { stdio: 'ignore' });
+		return true;
+	} catch {
+		return false;
+	}
 };
 
 const checkConfigValid = async (): Promise<boolean> => {
@@ -744,13 +944,15 @@ const runSystemdManager = async () => {
 	const getSystemdStatus = (): string => {
 		try {
 			const out = runFile('systemctl', ['show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'MainPID', SERVICE_NAME], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).toString();
-			let loadState = '', activeState = '', mainPid = '';
+			let loadState = '',
+				activeState = '',
+				mainPid = '';
 			for (const line of out.split('\n')) {
 				if (line.startsWith('LoadState=')) loadState = line.split('=')[1];
 				if (line.startsWith('ActiveState=')) activeState = line.split('=')[1];
 				if (line.startsWith('MainPID=')) mainPid = line.split('=')[1];
 			}
-			
+
 			if (loadState === 'not-found') return 'Not Installed';
 			if (activeState === 'active') return `Running (PID: ${mainPid !== '0' ? mainPid : '?'})`;
 			if (activeState === 'failed') return 'Failed';
@@ -769,25 +971,14 @@ const runSystemdManager = async () => {
 		const notInstalled = statusRaw === 'Not Installed';
 		const isRunning = statusRaw.startsWith('Running');
 		const isFailed = statusRaw === 'Failed';
-		
+
 		let statusColor = '\x1b[33m';
 		if (isRunning) statusColor = '\x1b[32m';
 		if (notInstalled || isFailed) statusColor = '\x1b[31m';
 
-		const items = [
-			...(notInstalled ? [{ label: `Install & Start Service (Systemd)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
-			...(!notInstalled && isRunning ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []),
-			...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'pause' }] : []),
-			...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'resume' }] : []),
-			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
-			{ label: 'Refresh Status', value: 'refresh' },
-			{ label: 'Go Back', value: 'back' },
-		];
+		const items = [...(notInstalled ? [{ label: `Install & Start Service (Systemd)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'pause' }] : []), ...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'resume' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
 
-		const action = await selectPrompt(
-			`--- SYSTEMD MANAGER ---\nService: ${SERVICE_NAME}.service\nStatus: ${statusColor}${statusRaw}\x1b[0m`,
-			items
-		);
+		const action = await selectPrompt(`--- SYSTEMD MANAGER ---\nService: ${SERVICE_NAME}.service\nStatus: ${statusColor}${statusRaw}\x1b[0m`, items);
 
 		if (action === 'back') break;
 		if (action === 'refresh') continue;
@@ -805,7 +996,7 @@ const runSystemdManager = async () => {
 			let cfgForInstall: CloudflareConfig | null = null;
 			if (actionRequiresConfig('systemd', action)) {
 				const cfg = await parseEnv();
-				if (!cfg) throw new Error("No .env file found. Please run the configuration wizard first.");
+				if (!cfg) throw new Error('No .env file found. Please run the configuration wizard first.');
 				validateConfig(cfg);
 				cfgForInstall = cfg;
 			}
@@ -847,7 +1038,7 @@ ReadWritePaths=${writeDirs.map(systemdQuote).join(' ')}
 [Install]
 WantedBy=multi-user.target
 `;
-				await fsPromises.writeFile(`/etc/systemd/system/${SERVICE_NAME}.service`, serviceContent, "utf8");
+				await fsPromises.writeFile(`/etc/systemd/system/${SERVICE_NAME}.service`, serviceContent, 'utf8');
 				runFile('systemctl', ['daemon-reload']);
 				runFile('systemctl', ['enable', SERVICE_NAME]);
 				runFile('systemctl', ['start', SERVICE_NAME]);
@@ -866,10 +1057,18 @@ WantedBy=multi-user.target
 				console.log('\x1b[32mSUCCESS: Systemd Service reloaded successfully with latest .env.\x1b[0m');
 				logMessage(`Systemd: Reloaded ${SERVICE_NAME}`);
 			} else if (action === 'remove') {
-				try { runFile('systemctl', ['stop', SERVICE_NAME]); } catch {}
-				try { runFile('systemctl', ['disable', SERVICE_NAME]); } catch {}
-				try { unlinkSync(`/etc/systemd/system/${SERVICE_NAME}.service`); } catch {}
-				try { runFile('systemctl', ['daemon-reload']); } catch {}
+				try {
+					runFile('systemctl', ['stop', SERVICE_NAME]);
+				} catch {}
+				try {
+					runFile('systemctl', ['disable', SERVICE_NAME]);
+				} catch {}
+				try {
+					unlinkSync(`/etc/systemd/system/${SERVICE_NAME}.service`);
+				} catch {}
+				try {
+					runFile('systemctl', ['daemon-reload']);
+				} catch {}
 				console.log('\x1b[32mSUCCESS: Systemd Service completely removed.\x1b[0m');
 				logMessage(`Systemd: Removed ${SERVICE_NAME}`);
 			}
@@ -884,12 +1083,16 @@ const runPM2Manager = async () => {
 	const PM2_SERVICE_NAME = 'Cloudflare-Dynamic-DNS-Service';
 
 	// Query PM2 for our specific CDDS process
-	interface PM2Process { name: string; pm_id: number; pm2_env: { status: string } }
+	interface PM2Process {
+		name: string;
+		pm_id: number;
+		pm2_env: { status: string };
+	}
 	const getPM2Status = (): PM2Process | null => {
 		try {
 			const raw = runPm2(['jlist'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
 			const list: PM2Process[] = JSON.parse(raw);
-			return list.find(p => p.name === PM2_SERVICE_NAME) || null;
+			return list.find((p) => p.name === PM2_SERVICE_NAME) || null;
 		} catch (e: any) {
 			if (e.message?.includes('EPERM') || e.stderr?.includes('EPERM')) {
 				throw new Error(`EPERM: Cannot connect to PM2 daemon.\n\nThe PM2 daemon was started by a different process or user.\nRun \x1b[33m${_pm2Cmd || 'pm2'} kill\x1b[0m in your terminal and try again.`);
@@ -926,21 +1129,9 @@ const runPM2Manager = async () => {
 			statusLabel = `${statusColor}${primary!.pm2_env.status}\x1b[0m  [ID: ${primary!.pm_id}, Name: ${primary!.name}]`;
 		}
 
-		const items: { label: string; value: string; disabled?: boolean }[] = [
-			...(notInstalled && !pm2Error ? [{ label: `Install & Start Service (PM2)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
-			...(!notInstalled && isOnline ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []),
-			...(!notInstalled && isOnline ? [{ label: 'Stop Service', value: 'pause' }] : []),
-			...(!notInstalled && isStopped ? [{ label: 'Start Service', value: 'resume' }] : []),
-			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
-			...(!pm2Error ? [{ label: `Save Services (${_pm2Cmd || 'pm2'} save)`, value: 'save' }] : []),
-			{ label: 'Refresh Status', value: 'refresh' },
-			{ label: 'Go Back', value: 'back' },
-		];
+		const items: { label: string; value: string; disabled?: boolean }[] = [...(notInstalled && !pm2Error ? [{ label: `Install & Start Service (PM2)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled && isOnline ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []), ...(!notInstalled && isOnline ? [{ label: 'Stop Service', value: 'pause' }] : []), ...(!notInstalled && isStopped ? [{ label: 'Start Service', value: 'resume' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), ...(!pm2Error ? [{ label: `Save Services (${_pm2Cmd || 'pm2'} save)`, value: 'save' }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
 
-		const action = await selectPrompt(
-			`--- PM2 SERVICE MANAGER ---\nService: ${PM2_SERVICE_NAME}\n${pm2Error}Status: ${statusLabel}`,
-			items
-		);
+		const action = await selectPrompt(`--- PM2 SERVICE MANAGER ---\nService: ${PM2_SERVICE_NAME}\n${pm2Error}Status: ${statusLabel}`, items);
 
 		if (action === 'back') break;
 		if (action === 'refresh') continue;
@@ -948,7 +1139,7 @@ const runPM2Manager = async () => {
 		try {
 			if (actionRequiresConfig('pm2', action)) {
 				const cfg = await parseEnv();
-				if (!cfg) throw new Error("No .env file found. Please run the configuration wizard first.");
+				if (!cfg) throw new Error('No .env file found. Please run the configuration wizard first.');
 				validateConfig(cfg);
 			}
 
@@ -963,14 +1154,14 @@ const runPM2Manager = async () => {
 
 			if (action === 'install') {
 				const pm2ConfigPath = resolve(getLogDir(), 'pm2.config.cjs');
-				await fsPromises.writeFile(pm2ConfigPath, buildPm2Content(PM2_SERVICE_NAME), "utf8");
+				await fsPromises.writeFile(pm2ConfigPath, buildPm2Content(PM2_SERVICE_NAME), 'utf8');
 				runPm2(['start', pm2ConfigPath]);
 				runPm2(['save']);
 				console.log('\x1b[32mSUCCESS: PM2 Service installed and started successfully!\x1b[0m');
 				logMessage(`PM2: Installed and started ${PM2_SERVICE_NAME}`);
 			} else if (action === 'reload') {
 				const pm2ConfigPath = resolve(getLogDir(), 'pm2.config.cjs');
-				await fsPromises.writeFile(pm2ConfigPath, buildPm2Content(targetName), "utf8");
+				await fsPromises.writeFile(pm2ConfigPath, buildPm2Content(targetName), 'utf8');
 				runPm2(['startOrReload', pm2ConfigPath]);
 				runPm2(['save']);
 				console.log('\x1b[32mSUCCESS: PM2 Service restarted and updated with latest config.\x1b[0m');
@@ -994,9 +1185,7 @@ const runPM2Manager = async () => {
 				logMessage(`PM2: Removed ${targetName}`);
 			}
 		} catch (e: any) {
-			const hint = (e.message?.includes('EPERM') || e.stderr?.includes?.('EPERM'))
-				? '\n\x1b[33mHint: Run \x1b[1mpm2 kill\x1b[0m\x1b[33m in your terminal to reset the PM2 daemon, then retry.\x1b[0m'
-				: '';
+			const hint = e.message?.includes('EPERM') || e.stderr?.includes?.('EPERM') ? '\n\x1b[33mHint: Run \x1b[1mpm2 kill\x1b[0m\x1b[33m in your terminal to reset the PM2 daemon, then retry.\x1b[0m' : '';
 			console.log(`\x1b[31mERROR: ${e.message}\x1b[0m${hint}`);
 		}
 		await pausePrompt();
@@ -1016,19 +1205,11 @@ const runTaskSchedulerManager = async () => {
 		} catch {
 			taskStatus = 'Not Installed';
 		}
-		
-		const notInstalled = taskStatus === 'Not Installed';
-		const items = [
-			...(notInstalled ? [{ label: `Install & Start Service (Task Scheduler)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
-			...(!notInstalled ? [{ label: 'Reload (restart with latest config)', value: 'reload' }] : []),
-			...(!notInstalled && taskStatus !== 'Disabled' ? [{ label: 'Stop Service', value: 'pause' }] : []),
-			...(!notInstalled && taskStatus !== 'Running' && taskStatus !== 'Ready' ? [{ label: 'Start Service', value: 'resume' }] : []),
-			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
-			{ label: 'Refresh Status', value: 'refresh' },
-			{ label: 'Go Back', value: 'back' },
-		];
 
-		const statusColor = taskStatus === 'Not Installed' ? '\x1b[31m' : (taskStatus === 'Disabled' ? '\x1b[33m' : '\x1b[32m');
+		const notInstalled = taskStatus === 'Not Installed';
+		const items = [...(notInstalled ? [{ label: `Install & Start Service (Task Scheduler)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled ? [{ label: 'Reload (restart with latest config)', value: 'reload' }] : []), ...(!notInstalled && taskStatus !== 'Disabled' ? [{ label: 'Stop Service', value: 'pause' }] : []), ...(!notInstalled && taskStatus !== 'Running' && taskStatus !== 'Ready' ? [{ label: 'Start Service', value: 'resume' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
+
+		const statusColor = taskStatus === 'Not Installed' ? '\x1b[31m' : taskStatus === 'Disabled' ? '\x1b[33m' : '\x1b[32m';
 		const action = await selectPrompt(`--- WINDOWS TASK SCHEDULER ---\nService: ${TASK_NAME}\nStatus: ${statusColor}${taskStatus}\x1b[0m`, items);
 
 		if (action === 'back') break;
@@ -1048,37 +1229,37 @@ const runTaskSchedulerManager = async () => {
 			}
 
 			if (action === 'install') {
-					const rt = detectRuntime();
-					const execPath = rt.execPath.replace(/\//g, '\\');
-					const scriptPath = getScriptPath().replace(/\//g, '\\');
-					const workDir = getLogDir().replace(/\//g, '\\');
-					const envPath = getEnvPath().replace(/\//g, '\\');
+				const rt = detectRuntime();
+				const execPath = rt.execPath.replace(/\//g, '\\');
+				const scriptPath = getScriptPath().replace(/\//g, '\\');
+				const workDir = getLogDir().replace(/\//g, '\\');
+				const envPath = getEnvPath().replace(/\//g, '\\');
 
-					// Ask about startup trigger
-					const triggerType = await selectPrompt('When should the service start?', [
-						{ label: 'On system boot', value: 'boot' },
-						{ label: 'On system boot with custom delay', value: 'boot-delay' },
-						{ label: 'On user logon', value: 'logon' },
-					]);
+				// Ask about startup trigger
+				const triggerType = await selectPrompt('When should the service start?', [
+					{ label: 'On system boot', value: 'boot' },
+					{ label: 'On system boot with custom delay', value: 'boot-delay' },
+					{ label: 'On user logon', value: 'logon' },
+				]);
 
-					let triggerXml: string;
-					if (triggerType === 'boot') {
-						triggerXml = `<BootTrigger>\n      <Enabled>true</Enabled>\n      <Delay>PT30S</Delay>\n    </BootTrigger>`;
-					} else if (triggerType === 'boot-delay') {
-						const delayRaw = await textPrompt('Delay after boot (in seconds):', '60');
-						const delaySec = Math.max(1, parseInt(delayRaw) || 60);
-						const mins = Math.floor(delaySec / 60);
-						const secs = delaySec % 60;
-						const iso = `PT${mins > 0 ? `${mins}M` : ''}${secs > 0 ? `${secs}S` : ''}`;
-						triggerXml = `<BootTrigger>\n      <Enabled>true</Enabled>\n      <Delay>${iso}</Delay>\n    </BootTrigger>`;
-					} else {
-						triggerXml = `<LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>`;
-					}
+				let triggerXml: string;
+				if (triggerType === 'boot') {
+					triggerXml = `<BootTrigger>\n      <Enabled>true</Enabled>\n      <Delay>PT30S</Delay>\n    </BootTrigger>`;
+				} else if (triggerType === 'boot-delay') {
+					const delayRaw = await textPrompt('Delay after boot (in seconds):', '60');
+					const delaySec = Math.max(1, parseInt(delayRaw) || 60);
+					const mins = Math.floor(delaySec / 60);
+					const secs = delaySec % 60;
+					const iso = `PT${mins > 0 ? `${mins}M` : ''}${secs > 0 ? `${secs}S` : ''}`;
+					triggerXml = `<BootTrigger>\n      <Enabled>true</Enabled>\n      <Delay>${iso}</Delay>\n    </BootTrigger>`;
+				} else {
+					triggerXml = `<LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>`;
+				}
 
-					const argsPrefix = rt.serviceArgs ? rt.serviceArgs + ' ' : '';
+				const argsPrefix = rt.serviceArgs ? rt.serviceArgs + ' ' : '';
 
-					// Build task XML — avoids all quoting/escaping issues with spaces in paths
-					const taskXml = `<?xml version="1.0" encoding="UTF-16"?>
+				// Build task XML — avoids all quoting/escaping issues with spaces in paths
+				const taskXml = `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Cloudflare Dynamic DNS Service - keeps DNS records in sync with your public IP</Description>
@@ -1112,19 +1293,23 @@ const runTaskSchedulerManager = async () => {
   </Actions>
 </Task>`;
 
-					// Write XML as UTF-16 LE with BOM (required by schtasks /xml)
-					const tmpXml = (process.env.TEMP || process.env.TMP || 'C:\\Temp') + '\\cdds-task.xml';
-					const bom = Buffer.from([0xFF, 0xFE]);
-					const xmlUtf16 = Buffer.from(taskXml, 'utf16le');
-					writeFileSync(tmpXml, Buffer.concat([bom, xmlUtf16]));
+				// Write XML as UTF-16 LE with BOM (required by schtasks /xml)
+				const tmpXml = (process.env.TEMP || process.env.TMP || 'C:\\Temp') + '\\cdds-task.xml';
+				const bom = Buffer.from([0xff, 0xfe]);
+				const xmlUtf16 = Buffer.from(taskXml, 'utf16le');
+				writeFileSync(tmpXml, Buffer.concat([bom, xmlUtf16]));
 
-					runFile('schtasks', ['/create', '/tn', TASK_NAME, '/xml', tmpXml, '/f']);
-					try { unlinkSync(tmpXml); } catch {}
-					runFile('schtasks', ['/run', '/tn', TASK_NAME]);
-					console.log('\x1b[32mSUCCESS: Task installed and started successfully!\x1b[0m');
-					logMessage(`TaskScheduler: Installed ${TASK_NAME} task`);
+				runFile('schtasks', ['/create', '/tn', TASK_NAME, '/xml', tmpXml, '/f']);
+				try {
+					unlinkSync(tmpXml);
+				} catch {}
+				runFile('schtasks', ['/run', '/tn', TASK_NAME]);
+				console.log('\x1b[32mSUCCESS: Task installed and started successfully!\x1b[0m');
+				logMessage(`TaskScheduler: Installed ${TASK_NAME} task`);
 			} else if (action === 'pause') {
-				try { runFile('schtasks', ['/end', '/tn', TASK_NAME]); } catch { }
+				try {
+					runFile('schtasks', ['/end', '/tn', TASK_NAME]);
+				} catch {}
 				runFile('schtasks', ['/change', '/tn', TASK_NAME, '/disable']);
 				console.log('\x1b[32mSUCCESS: Task stopped and disabled.\x1b[0m');
 				logMessage('TaskScheduler: Stopped CDDS-DynamicDNS task');
@@ -1135,12 +1320,16 @@ const runTaskSchedulerManager = async () => {
 				logMessage('TaskScheduler: Resumed CDDS-DynamicDNS task');
 			} else if (action === 'reload') {
 				runFile('schtasks', ['/change', '/tn', TASK_NAME, '/enable']);
-				try { runFile('schtasks', ['/end', '/tn', TASK_NAME]); } catch { }
+				try {
+					runFile('schtasks', ['/end', '/tn', TASK_NAME]);
+				} catch {}
 				runFile('schtasks', ['/run', '/tn', TASK_NAME]);
 				console.log('\x1b[32mSUCCESS: Task reloaded successfully with latest config.\x1b[0m');
 				logMessage('TaskScheduler: Reloaded CDDS-DynamicDNS task');
 			} else if (action === 'remove') {
-				try { runFile('schtasks', ['/end', '/tn', TASK_NAME]); } catch { }
+				try {
+					runFile('schtasks', ['/end', '/tn', TASK_NAME]);
+				} catch {}
 				runFile('schtasks', ['/delete', '/tn', TASK_NAME, '/f']);
 				console.log('\x1b[32mSUCCESS: Task completely removed.\x1b[0m');
 				logMessage('TaskScheduler: Removed CDDS-DynamicDNS task');
@@ -1183,22 +1372,11 @@ const runLaunchdManager = async () => {
 		const statusRaw = getLaunchdStatus();
 		const notInstalled = statusRaw === 'Not Installed';
 		const isRunning = statusRaw.startsWith('Running');
-		const statusColor = isRunning ? '\x1b[32m' : (notInstalled ? '\x1b[31m' : '\x1b[33m');
+		const statusColor = isRunning ? '\x1b[32m' : notInstalled ? '\x1b[31m' : '\x1b[33m';
 
-		const items = [
-			...(notInstalled ? [{ label: `Install & Start Service (LaunchDaemon)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []),
-			...(!notInstalled && isRunning ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []),
-			...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'stop' }] : []),
-			...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'start' }] : []),
-			...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []),
-			{ label: 'Refresh Status', value: 'refresh' },
-			{ label: 'Go Back', value: 'back' },
-		];
+		const items = [...(notInstalled ? [{ label: `Install & Start Service (LaunchDaemon)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'stop' }] : []), ...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'start' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
 
-		const action = await selectPrompt(
-			`--- LAUNCHD MANAGER (macOS LaunchDaemon) ---\nService: ${LAUNCHD_LABEL}\nStatus: ${statusColor}${statusRaw}\x1b[0m`,
-			items
-		);
+		const action = await selectPrompt(`--- LAUNCHD MANAGER (macOS LaunchDaemon) ---\nService: ${LAUNCHD_LABEL}\nStatus: ${statusColor}${statusRaw}\x1b[0m`, items);
 
 		if (action === 'back') break;
 		if (action === 'refresh') continue;
@@ -1232,7 +1410,7 @@ const runLaunchdManager = async () => {
 			};
 
 			const buildPlist = () => {
-				const commandParts = rt.commandTokens.map(part => `<string>${xmlEscape(part)}</string>`).join('\n    ');
+				const commandParts = rt.commandTokens.map((part) => `<string>${xmlEscape(part)}</string>`).join('\n    ');
 				return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1276,7 +1454,9 @@ const runLaunchdManager = async () => {
 			} else if (action === 'reload') {
 				await fsPromises.mkdir(systemLaunchDaemonsDir, { recursive: true });
 				await fsPromises.writeFile(plistPath, buildPlist(), 'utf8');
-				try { runFile('launchctl', ['unload', plistPath], { stdio: 'ignore' }); } catch {}
+				try {
+					runFile('launchctl', ['unload', plistPath], { stdio: 'ignore' });
+				} catch {}
 				launchctlLoad();
 				console.log('\x1b[32mSUCCESS: LaunchDaemon reloaded with latest config.\x1b[0m');
 				logMessage(`Launchd: Reloaded ${LAUNCHD_LABEL}`);
@@ -1289,8 +1469,12 @@ const runLaunchdManager = async () => {
 				console.log('\x1b[32mSUCCESS: LaunchDaemon started.\x1b[0m');
 				logMessage(`Launchd: Started ${LAUNCHD_LABEL}`);
 			} else if (action === 'remove') {
-				try { runFile('launchctl', ['unload', plistPath], { stdio: 'ignore' }); } catch {}
-				try { await fsPromises.unlink(plistPath); } catch {}
+				try {
+					runFile('launchctl', ['unload', plistPath], { stdio: 'ignore' });
+				} catch {}
+				try {
+					await fsPromises.unlink(plistPath);
+				} catch {}
 				console.log('\x1b[32mSUCCESS: LaunchDaemon stopped and plist removed.\x1b[0m');
 				logMessage(`Launchd: Removed ${LAUNCHD_LABEL}`);
 			}
@@ -1320,7 +1504,11 @@ export function spawnDaemonProcess(): number {
 async function waitForProcessExit(pid: number, timeoutMs = 3000): Promise<boolean> {
 	const deadline = Date.now() + timeoutMs;
 	while (Date.now() < deadline) {
-		try { process.kill(pid, 0); } catch { return true; }
+		try {
+			process.kill(pid, 0);
+		} catch {
+			return true;
+		}
 		await new Promise((r) => setTimeout(r, 100));
 	}
 	return false;
@@ -1343,7 +1531,7 @@ const runDaemonManager = async () => {
 		let pid: number | null = null;
 		let requiresElevated = false;
 		let staleProtected = false;
-		
+
 		try {
 			if (await fileExists(getPidFile())) {
 				const stored = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
@@ -1354,7 +1542,10 @@ const runDaemonManager = async () => {
 						process.kill(stored, 0);
 						exists = true;
 					} catch (e: any) {
-						if (e.code === 'EPERM') { exists = true; eperm = true; }
+						if (e.code === 'EPERM') {
+							exists = true;
+							eperm = true;
+						}
 					}
 					// A recycled PID of an unrelated process must not count as our daemon.
 					if (exists && pidLooksLikeCdds(readProcessCmdline(stored))) {
@@ -1363,7 +1554,7 @@ const runDaemonManager = async () => {
 						requiresElevated = eperm;
 					} else {
 						try {
-							await fsPromises.writeFile(getPidFile(), '', "utf8");
+							await fsPromises.writeFile(getPidFile(), '', 'utf8');
 						} catch (writeErr: any) {
 							if (writeErr.code === 'EACCES' || writeErr.code === 'EPERM') {
 								staleProtected = true;
@@ -1374,14 +1565,7 @@ const runDaemonManager = async () => {
 			}
 		} catch {}
 
-		const items = [
-			...(staleProtected ? [{ label: '\x1b[31m[!] Stale PID file requires sudo to clean\x1b[0m', value: 'stale_clean' }] : []),
-			...(!running ? [{ label: `Start Daemon (background)${disableMsg}`, value: 'start', disabled: !isConfigValid || staleProtected }] : []),
-			...(running ? [{ label: `Reload Daemon (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid || requiresElevated }] : []),
-			...(running ? [{ label: 'Stop Daemon', value: 'stop', disabled: requiresElevated }] : []),
-			{ label: 'Refresh Status', value: 'refresh' },
-			{ label: 'Go Back', value: 'back' },
-		];
+		const items = [...(staleProtected ? [{ label: '\x1b[31m[!] Stale PID file requires sudo to clean\x1b[0m', value: 'stale_clean' }] : []), ...(!running ? [{ label: `Start Daemon (background)${disableMsg}`, value: 'start', disabled: !isConfigValid || staleProtected }] : []), ...(running ? [{ label: `Reload Daemon (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid || requiresElevated }] : []), ...(running ? [{ label: 'Stop Daemon', value: 'stop', disabled: requiresElevated }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
 
 		let statusText = '\x1b[31mStopped\x1b[0m';
 		if (running) {
@@ -1392,7 +1576,6 @@ const runDaemonManager = async () => {
 		}
 
 		const action = await selectPrompt(`--- DAEMON MANAGER (Built-in) ---\nStatus: ${statusText}`, items);
-
 
 		if (action === 'back') break;
 		if (action === 'refresh') continue;
@@ -1409,13 +1592,13 @@ const runDaemonManager = async () => {
 				validateConfig(cfg);
 
 				const childPid = spawnDaemonProcess();
-				await fsPromises.writeFile(getPidFile(), childPid.toString(), "utf8");
+				await fsPromises.writeFile(getPidFile(), childPid.toString(), 'utf8');
 				logMessage(`Daemon: Started (PID: ${childPid})`);
 				console.log(`\x1b[32mSUCCESS: Daemon started! (PID: ${childPid})\x1b[0m`);
 			} else if (action === 'stop') {
 				if (!running || !pid) throw new Error('Daemon is not running.');
 				await stopProcess(pid);
-				await fsPromises.writeFile(getPidFile(), '', "utf8");
+				await fsPromises.writeFile(getPidFile(), '', 'utf8');
 				logMessage(`Daemon: Stopped (PID: ${pid})`);
 				console.log(`\x1b[32mSUCCESS: Daemon stopped (PID: ${pid}).\x1b[0m`);
 			} else if (action === 'reload') {
@@ -1426,13 +1609,13 @@ const runDaemonManager = async () => {
 
 				await stopProcess(pid);
 				const childPid = spawnDaemonProcess();
-				await fsPromises.writeFile(getPidFile(), childPid.toString(), "utf8");
+				await fsPromises.writeFile(getPidFile(), childPid.toString(), 'utf8');
 				logMessage(`Daemon: Reloaded (old PID: ${pid}, new PID: ${childPid})`);
 				console.log(`\x1b[32mSUCCESS: Daemon reloaded! (old PID: ${pid} → new PID: ${childPid})\x1b[0m`);
 			}
 		} catch (e: any) {
 			if (e.code === 'ESRCH') {
-				await fsPromises.writeFile(getPidFile(), '', "utf8");
+				await fsPromises.writeFile(getPidFile(), '', 'utf8');
 				console.log('\x1b[32mSUCCESS: Daemon was not running (stale PID removed).\x1b[0m');
 			} else {
 				console.log(`\x1b[31mERROR: ${e.message}\x1b[0m`);
@@ -1445,16 +1628,15 @@ const runDaemonManager = async () => {
 const checkForUpdates = async () => {
 	console.clear();
 	console.log('\x1b[34m\x1b[1m--- CDDS UPDATER ---\x1b[0m\n');
-	console.log("Checking for updates...");
+	console.log('Checking for updates...');
 	try {
 		const currentVersion = await getPackageVersion();
 
 		const registryController = new AbortController();
 		const registryTimer = setTimeout(() => registryController.abort(), 10000);
-		const response = await fetch('https://registry.npmjs.org/cloudflare-dynamic-dns-service/latest', { signal: registryController.signal })
-			.finally(() => clearTimeout(registryTimer));
+		const response = await fetch('https://registry.npmjs.org/cloudflare-dynamic-dns-service/latest', { signal: registryController.signal }).finally(() => clearTimeout(registryTimer));
 		if (!response.ok) throw new Error(`HTTP ${response.status}`);
-		const latestData = await response.json() as any;
+		const latestData = (await response.json()) as any;
 		const latestVersion = latestData.version;
 
 		if (!isNewer(latestVersion, currentVersion)) {
@@ -1496,10 +1678,10 @@ const checkForUpdates = async () => {
 
 		console.log(`\n\x1b[33mNew version available! v${currentVersion} \u2192 v${latestVersion}\x1b[0m`);
 		console.log(`Detected package manager: ${pmName}\n`);
-		
+
 		const action = await selectPrompt(`Would you like to upgrade to v${latestVersion} now?`, [
 			{ label: 'Yes, upgrade now', value: 'yes' },
-			{ label: 'No, maybe later', value: 'no' }
+			{ label: 'No, maybe later', value: 'no' },
 		]);
 
 		if (action === 'no') {
@@ -1514,8 +1696,8 @@ const checkForUpdates = async () => {
 
 		// --- Detect running services (split by permission access) ---
 		type RunningService = { label: string; restart: () => void | Promise<void> };
-		const restartable: RunningService[] = [];  // user has permission
-		const locked: string[] = [];               // running but no permission
+		const restartable: RunningService[] = []; // user has permission
+		const locked: string[] = []; // running but no permission
 
 		// Built-in Daemon — restart means stop the old process AND spawn a new one.
 		try {
@@ -1527,12 +1709,14 @@ const checkForUpdates = async () => {
 						restart: async () => {
 							await stopProcess(pid);
 							const newPid = spawnDaemonProcess();
-							await fsPromises.writeFile(getPidFile(), newPid.toString(), "utf8");
-						}
+							await fsPromises.writeFile(getPidFile(), newPid.toString(), 'utf8');
+						},
 					});
 				}
 			}
-		} catch (err: any) { debugLog(`Built-in daemon check failed: ${err.message}`); }
+		} catch (err: any) {
+			debugLog(`Built-in daemon check failed: ${err.message}`);
+		}
 
 		// PM2 — no elevated privileges needed
 		if (isPM2Available()) {
@@ -1544,28 +1728,38 @@ const checkForUpdates = async () => {
 				if (cddsProc) {
 					restartable.push({
 						label: 'PM2 Service',
-						restart: () => { runPm2(['restart', PM2_SVC], { stdio: 'ignore' }); }
+						restart: () => {
+							runPm2(['restart', PM2_SVC], { stdio: 'ignore' });
+						},
 					});
 				}
-			} catch (err: any) { debugLog(`PM2 check failed: ${err.message}`); }
+			} catch (err: any) {
+				debugLog(`PM2 check failed: ${err.message}`);
+			}
 		}
 
 		// Systemd
 		if (isSystemdAvailable()) {
 			try {
 				const SYSTEMD_SVC = 'cloudflare-dynamic-dns-service';
-				const out = runFile('systemctl', ['is-active', SYSTEMD_SVC], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString().trim();
+				const out = runFile('systemctl', ['is-active', SYSTEMD_SVC], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 })
+					.toString()
+					.trim();
 				if (out === 'active') {
 					if (_isRoot) {
 						restartable.push({
 							label: 'Systemd Service',
-							restart: () => { runFile('systemctl', ['restart', SYSTEMD_SVC], { stdio: 'inherit' }); }
+							restart: () => {
+								runFile('systemctl', ['restart', SYSTEMD_SVC], { stdio: 'inherit' });
+							},
 						});
 					} else {
 						locked.push('Systemd Service (requires root)');
 					}
 				}
-			} catch (err: any) { debugLog(`Systemd check failed: ${err.message}`); }
+			} catch (err: any) {
+				debugLog(`Systemd check failed: ${err.message}`);
+			}
 		}
 
 		// Windows Task Scheduler
@@ -1577,15 +1771,19 @@ const checkForUpdates = async () => {
 						restartable.push({
 							label: 'Windows Task Scheduler',
 							restart: () => {
-								try { runFile('schtasks', ['/end', '/tn', TASK_NAME], { stdio: 'ignore' }); } catch { }
+								try {
+									runFile('schtasks', ['/end', '/tn', TASK_NAME], { stdio: 'ignore' });
+								} catch {}
 								runFile('schtasks', ['/run', '/tn', TASK_NAME], { stdio: 'ignore' });
-							}
+							},
 						});
 					} else {
 						locked.push('Windows Task Scheduler (requires Administrator)');
 					}
 				}
-			} catch (err: any) { debugLog(`Windows Task Scheduler check failed: ${err.message}`); }
+			} catch (err: any) {
+				debugLog(`Windows Task Scheduler check failed: ${err.message}`);
+			}
 		}
 
 		// Launchd (macOS)
@@ -1598,21 +1796,25 @@ const checkForUpdates = async () => {
 						restartable.push({
 							label: 'Launchd Service (macOS)',
 							restart: () => {
-								try { runFile('launchctl', ['stop', LAUNCHD_LBL], { stdio: 'ignore' }); } catch { }
+								try {
+									runFile('launchctl', ['stop', LAUNCHD_LBL], { stdio: 'ignore' });
+								} catch {}
 								runFile('launchctl', ['start', LAUNCHD_LBL], { stdio: 'ignore' });
-							}
+							},
 						});
 					} else {
 						locked.push('Launchd Service (requires root)');
 					}
 				}
-			} catch (err: any) { debugLog(`Launchd check failed: ${err.message}`); }
+			} catch (err: any) {
+				debugLog(`Launchd check failed: ${err.message}`);
+			}
 		}
 
 		const totalDetected = restartable.length + locked.length;
 		if (totalDetected > 0) {
-			const restartableLines = restartable.map(s => `  \x1b[33m•\x1b[0m ${s.label}`);
-			const lockedLines = locked.map(s => `  \x1b[31m• ${s} — restart manually\x1b[0m`);
+			const restartableLines = restartable.map((s) => `  \x1b[33m•\x1b[0m ${s.label}`);
+			const lockedLines = locked.map((s) => `  \x1b[31m• ${s} — restart manually\x1b[0m`);
 
 			// Always show locked services as a warning BEFORE any interactive prompt
 			if (locked.length > 0) {
@@ -1624,7 +1826,7 @@ const checkForUpdates = async () => {
 				const promptHeader = `\nThe following services can be restarted now:\n${restartableList}\n\nWould you like to restart them?`;
 				const restartAction = await selectPrompt(promptHeader, [
 					{ label: 'Yes, restart now', value: 'yes' },
-					{ label: 'No, I will restart them manually', value: 'no' }
+					{ label: 'No, I will restart them manually', value: 'no' },
 				]);
 				if (restartAction === 'yes') {
 					console.clear();
@@ -1643,7 +1845,7 @@ const checkForUpdates = async () => {
 
 		const cliRestartAction = await selectPrompt('\nWould you like to restart the CLI to apply the update?', [
 			{ label: 'Yes, restart CLI now', value: 'yes' },
-			{ label: 'No, go back to main menu', value: 'no' }
+			{ label: 'No, go back to main menu', value: 'no' },
 		]);
 
 		if (cliRestartAction === 'no') {
@@ -1651,17 +1853,17 @@ const checkForUpdates = async () => {
 		}
 
 		console.log('\n\x1b[36mRestarting CDDS CLI to apply changes...\x1b[0m');
-		await new Promise(resolve => setTimeout(resolve, 1000));
+		await new Promise((resolve) => setTimeout(resolve, 1000));
 		console.clear();
-		
+
 		const { spawnSync } = await import('node:child_process');
 		const rt = detectRuntime();
 		const _execPath = rt.execPath;
 		const _args = rt.serviceArgs ? [...rt.serviceArgs.split(' '), process.argv[1]] : [process.argv[1]];
 		debugLog(`Spawning: ${_execPath} ${_args.join(' ')}`);
-		
+
 		const child = spawnSync(_execPath, _args, { stdio: 'inherit' });
-		
+
 		if (child.error) {
 			debugLog(new Error(`spawnSync error: ${child.error.message}`));
 			await pausePrompt();
@@ -1669,14 +1871,13 @@ const checkForUpdates = async () => {
 			debugLog(new Error(`Child exited with status ${child.status}`));
 			await pausePrompt();
 		}
-		
+
 		process.exit(0);
 	} catch (err: any) {
 		console.error(`\x1b[31mFailed to check for updates: ${err.message}\x1b[0m`);
 		await pausePrompt();
 	}
 };
-
 
 /** Keys whose values are secrets and get masked in `cdds config list/get` output. */
 export const SECRET_CONFIG_KEYS = new Set(['CDDS_API_KEY', 'CDDS_LOG_ENDPOINT', 'CDDS_HEALTHCHECK_URL']);
@@ -1759,7 +1960,10 @@ const runConfigCommand = async (args: string[]): Promise<number> => {
 	const showSecrets = rest.includes('--show-secrets');
 	const positional = rest.filter((a) => !a.startsWith('--'));
 	const envPath = getEnvPath();
-	const fail = (msg: string) => { console.error(msg); return 1; };
+	const fail = (msg: string) => {
+		console.error(msg);
+		return 1;
+	};
 
 	if (!sub || sub === '--help' || sub === '-h') {
 		console.log(CONFIG_USAGE);
@@ -1833,12 +2037,18 @@ const runConfigCommand = async (args: string[]): Promise<number> => {
 	}
 };
 
-interface CheckItem { name: string; ok: boolean; detail: string }
+interface CheckItem {
+	name: string;
+	ok: boolean;
+	detail: string;
+}
 
 /** `cdds check [--json]` — validate config and probe Cloudflare credentials, zones and IP lookup. Exit 1 on any failure. */
 const runCheck = async (json: boolean): Promise<void> => {
 	const items: CheckItem[] = [];
-	const report = (name: string, ok: boolean, detail: string) => { items.push({ name, ok, detail }); };
+	const report = (name: string, ok: boolean, detail: string) => {
+		items.push({ name, ok, detail });
+	};
 
 	let cfg: CloudflareConfig | null = null;
 	try {
@@ -1860,7 +2070,7 @@ const runCheck = async (json: boolean): Promise<void> => {
 		}
 
 		for (const zone of await ddns.discoverZones()) {
-			report(`Zone for ${zone.target}`, !!zone.zoneId, zone.zoneId ? `zone ID ${zone.zoneId}` : (zone.error || 'no zone found'));
+			report(`Zone for ${zone.target}`, !!zone.zoneId, zone.zoneId ? `zone ID ${zone.zoneId}` : zone.error || 'no zone found');
 		}
 
 		try {
@@ -1892,7 +2102,12 @@ const runCheck = async (json: boolean): Promise<void> => {
 };
 
 const systemdUnitExists = (): boolean => {
-	try { runFile('systemctl', ['cat', 'cloudflare-dynamic-dns-service'], { stdio: 'ignore', timeout: 5000 }); return true; } catch { return false; }
+	try {
+		runFile('systemctl', ['cat', 'cloudflare-dynamic-dns-service'], { stdio: 'ignore', timeout: 5000 });
+		return true;
+	} catch {
+		return false;
+	}
 };
 
 /** `cdds logs [-f|--follow] [-n lines] [--systemd|--file path]` — show daemon logs from file or journal. */
@@ -1903,9 +2118,7 @@ const runLogs = async (args: string[]): Promise<void> => {
 	const lineCount = Number.isFinite(parsedN) && parsedN > 0 ? parsedN : 50;
 	const fileIdx = args.findIndex((a) => a === '--file');
 	const cfg = getConfig();
-	const filePath = fileIdx !== -1 && args[fileIdx + 1]
-		? resolve(args[fileIdx + 1])
-		: (typeof cfg.logFile === 'string' ? resolve(getLogDir(), cfg.logFile) : resolve(getLogDir(), 'cdds.log'));
+	const filePath = fileIdx !== -1 && args[fileIdx + 1] ? resolve(args[fileIdx + 1]) : typeof cfg.logFile === 'string' ? resolve(getLogDir(), cfg.logFile) : resolve(getLogDir(), 'cdds.log');
 	const wantSystemd = args.includes('--systemd') || args.includes('--journalctl');
 	const useSystemd = wantSystemd || (fileIdx === -1 && !existsSync(filePath) && !isWindows && isSystemdAvailable() && systemdUnitExists());
 
@@ -1913,7 +2126,10 @@ const runLogs = async (args: string[]): Promise<void> => {
 		const journalArgs = ['-u', 'cloudflare-dynamic-dns-service', '-n', String(lineCount)];
 		if (follow) journalArgs.push('-f');
 		const child = spawn('journalctl', journalArgs, { stdio: 'inherit' });
-		child.on('error', (e) => { console.error(`Failed to run journalctl: ${e.message}`); process.exit(1); });
+		child.on('error', (e) => {
+			console.error(`Failed to run journalctl: ${e.message}`);
+			process.exit(1);
+		});
 		child.on('exit', (code) => process.exit(code ?? 0));
 		return;
 	}
@@ -1964,20 +2180,20 @@ const runLogs = async (args: string[]): Promise<void> => {
 const main = async () => {
 	// Parse global flags like --env or --debug
 	while (true) {
-		const envArgIndex = process.argv.findIndex(arg => arg === '--env' || arg === '-e');
+		const envArgIndex = process.argv.findIndex((arg) => arg === '--env' || arg === '-e');
 		if (envArgIndex !== -1 && process.argv[envArgIndex + 1]) {
 			process.argv.splice(envArgIndex, 2);
 			continue;
 		}
-		
-		const debugArgIndex = process.argv.findIndex(arg => arg === '--debug' || arg === '-d');
+
+		const debugArgIndex = process.argv.findIndex((arg) => arg === '--debug' || arg === '-d');
 		if (debugArgIndex !== -1) {
 			process.env.CDDS_DEBUG = 'true';
 			process.argv.splice(debugArgIndex, 1);
 			continue;
 		}
 
-		const multiArgIndex = process.argv.findIndex(arg => arg === '--allow-multiple');
+		const multiArgIndex = process.argv.findIndex((arg) => arg === '--allow-multiple');
 		if (multiArgIndex !== -1) {
 			process.env.CDDS_ALLOW_MULTIPLE_INSTANCES = 'true';
 			process.argv.splice(multiArgIndex, 1);
@@ -2002,7 +2218,7 @@ const main = async () => {
 		const existingPid = await (async () => {
 			try {
 				if (await fileExists(getPidFile())) return parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
-			} catch { }
+			} catch {}
 			return null;
 		})();
 
@@ -2012,7 +2228,9 @@ const main = async () => {
 		}
 		if (existingPid) {
 			// Stale or recycled PID — clear it before starting fresh.
-			try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+			try {
+				await fsPromises.writeFile(getPidFile(), '', 'utf8');
+			} catch {}
 		}
 
 		// Validate before spawning so we never report success for a daemon that dies instantly on bad config.
@@ -2026,7 +2244,7 @@ const main = async () => {
 
 		const pid = spawnDaemonProcess();
 
-		await fsPromises.writeFile(getPidFile(), pid.toString(), "utf8");
+		await fsPromises.writeFile(getPidFile(), pid.toString(), 'utf8');
 
 		console.log(`CDDS daemon started in background (PID: ${pid})`);
 		console.log(`PID saved to: ${getPidFile()}`);
@@ -2035,12 +2253,12 @@ const main = async () => {
 	} else if (command === 'stop') {
 		try {
 			if (!(await fileExists(getPidFile()))) {
-				console.error("No PID file found. CDDS daemon does not appear to be running.");
+				console.error('No PID file found. CDDS daemon does not appear to be running.');
 				process.exit(1);
 			}
 			const pid = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
 			if (!pid || isNaN(pid)) {
-				console.error("Invalid PID file. Try removing cdds.pid manually.");
+				console.error('Invalid PID file. Try removing cdds.pid manually.');
 				process.exit(1);
 			}
 			// Never signal a recycled PID that no longer belongs to CDDS.
@@ -2048,21 +2266,21 @@ const main = async () => {
 			process.kill(pid, 0);
 			if (!pidLooksLikeCdds(readProcessCmdline(pid))) {
 				console.log(`PID ${pid} from the PID file is not a CDDS process (recycled PID) — refusing to kill it. Stale PID file cleaned.`);
-				await fsPromises.writeFile(getPidFile(), '', "utf8");
+				await fsPromises.writeFile(getPidFile(), '', 'utf8');
 				return;
 			}
 			await stopProcess(pid);
-			await fsPromises.writeFile(getPidFile(), '', "utf8");
+			await fsPromises.writeFile(getPidFile(), '', 'utf8');
 			console.log(`CDDS daemon stopped (PID: ${pid}).`);
 		} catch (err: any) {
 			if (err.code === 'EPERM') {
 				console.error("Failed to stop daemon: Process is locked by another user (likely root). Try 'sudo cdds stop'.");
 				process.exit(1);
 			} else if (err.code === 'ESRCH') {
-				console.log("CDDS daemon is not running (stale PID file found).");
+				console.log('CDDS daemon is not running (stale PID file found).');
 				try {
-					await fsPromises.writeFile(getPidFile(), '', "utf8");
-					console.log("Stale PID file cleaned up successfully.");
+					await fsPromises.writeFile(getPidFile(), '', 'utf8');
+					console.log('Stale PID file cleaned up successfully.');
 				} catch (cleanErr: any) {
 					console.log("Failed to clean up stale PID file. You may need to use 'sudo' to clean it.");
 				}
@@ -2087,17 +2305,19 @@ const main = async () => {
 			// Built-in daemon (PID file) — first line keeps its historical format.
 			let daemonRunning = false;
 			let daemonPid: number | null = null;
-			let daemonLine = "CDDS daemon: NOT running (no PID file found).";
+			let daemonLine = 'CDDS daemon: NOT running (no PID file found).';
 			if (await fileExists(getPidFile())) {
 				const pid = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
 				if (!pid || isNaN(pid)) {
-					daemonLine = "CDDS daemon: NOT running (invalid PID file).";
+					daemonLine = 'CDDS daemon: NOT running (invalid PID file).';
 				} else {
 					try {
 						process.kill(pid, 0);
 						if (!pidLooksLikeCdds(readProcessCmdline(pid))) {
 							daemonLine = `CDDS daemon: NOT running (stale/recycled PID: ${pid}).`;
-							try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+							try {
+								await fsPromises.writeFile(getPidFile(), '', 'utf8');
+							} catch {}
 						} else {
 							daemonRunning = true;
 							daemonPid = pid;
@@ -2110,7 +2330,9 @@ const main = async () => {
 							daemonLine = `CDDS daemon: RUNNING (PID: ${pid}) [Requires Sudo to manage]`;
 						} else {
 							daemonLine = `CDDS daemon: NOT running (stale PID: ${pid}).`;
-							try { await fsPromises.writeFile(getPidFile(), '', "utf8"); } catch {}
+							try {
+								await fsPromises.writeFile(getPidFile(), '', 'utf8');
+							} catch {}
 						}
 					}
 				}
@@ -2123,10 +2345,14 @@ const main = async () => {
 				let running = false;
 				try {
 					const out = runFile('systemctl', ['show', '-p', 'LoadState', '-p', 'ActiveState', '-p', 'MainPID', 'cloudflare-dynamic-dns-service'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000 }).toString();
-					const get = (k: string) => out.split('\n').find((l) => l.startsWith(`${k}=`))?.split('=')[1] || '';
+					const get = (k: string) =>
+						out
+							.split('\n')
+							.find((l) => l.startsWith(`${k}=`))
+							?.split('=')[1] || '';
 					if (get('LoadState') !== 'not-found') {
 						running = get('ActiveState') === 'active';
-						status = running ? `Running (PID: ${get('MainPID') !== '0' ? get('MainPID') : '?'})` : (get('ActiveState') === 'failed' ? 'Failed' : 'Stopped');
+						status = running ? `Running (PID: ${get('MainPID') !== '0' ? get('MainPID') : '?'})` : get('ActiveState') === 'failed' ? 'Failed' : 'Stopped';
 					}
 				} catch {}
 				services.push({ name: 'Systemd', status, running });
@@ -2155,8 +2381,10 @@ const main = async () => {
 				try {
 					const out = runFile('launchctl', ['list', label], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
 					const pidMatch = out.match(/"PID"\s*=\s*(\d+)/);
-					if (pidMatch) { running = true; status = `Running (PID: ${pidMatch[1]})`; }
-					else status = 'Loaded (not running)';
+					if (pidMatch) {
+						running = true;
+						status = `Running (PID: ${pidMatch[1]})`;
+					} else status = 'Loaded (not running)';
 				} catch {
 					if (existsSync(`/Library/LaunchDaemons/${label}.plist`)) status = 'Stopped (unloaded)';
 				}
@@ -2176,10 +2404,16 @@ const main = async () => {
 			}
 
 			if (asJson) {
-				console.log(JSON.stringify({
-					daemon: { running: daemonRunning, pid: daemonPid },
-					services: services.map((s) => ({ name: s.name, status: s.status, running: s.running })),
-				}, null, 2));
+				console.log(
+					JSON.stringify(
+						{
+							daemon: { running: daemonRunning, pid: daemonPid },
+							services: services.map((s) => ({ name: s.name, status: s.status, running: s.running })),
+						},
+						null,
+						2,
+					),
+				);
 			} else {
 				console.log(daemonLine);
 				for (const svc of services) {
@@ -2226,11 +2460,11 @@ Global options (may be placed before or after the command):
 
 	// Interactive Mode
 	let view = 'menu';
-	
+
 	const pm2Available = isPM2Available();
 	const systemdAvailable = isSystemdAvailable();
 	const isMacOS = process.platform === 'darwin';
-	
+
 	while (true) {
 		const existingConfig = await parseEnv();
 		let configError = '';
@@ -2242,19 +2476,10 @@ Global options (may be placed before or after the command):
 			}
 		}
 		const isConfigValid = !!(existingConfig && !configError);
-		
+
 		if (view === 'menu') {
-			const menuItems = [
-				{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' },
-				{ label: 'Manage Daemon (built-in)', value: 'daemon' },
-				...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []),
-				...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []),
-				...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []),
-				...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []),
-				{ label: 'Check for updates', value: 'update' },
-				{ label: 'Exit', value: 'exit' }
-			];
-			
+			const menuItems = [{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' }, { label: 'Manage Daemon (built-in)', value: 'daemon' }, ...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []), ...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []), { label: 'Check for updates', value: 'update' }, { label: 'Exit', value: 'exit' }];
+
 			let configPathStr = '';
 			const isCustomEnv = !!process.env.CDDS_ENV_PATH;
 			const currentEnvPath = getEnvPath();
@@ -2272,7 +2497,7 @@ Global options (may be placed before or after the command):
 				} catch (e) {
 					accessError = e;
 				}
-				
+
 				if (accessError) {
 					if (accessError.code === 'ENOENT') {
 						configPathStr = `\x1b[90mConfig: ${currentEnvPath} (File does not exist)\x1b[0m\n`;
@@ -2285,14 +2510,12 @@ Global options (may be placed before or after the command):
 			}
 
 			const debugTag = process.env.CDDS_DEBUG === 'true' ? ' \x1b[33m[DEBUG MODE]\x1b[0m' : '';
-			
+
 			const rt = detectRuntime();
 			const sudoTag = rt.isSudo ? ' \x1b[32m[SUDO]\x1b[0m' : '';
-			const sudoWarning = (rt.isSudo && !existingConfig) ? `\x1b[33m[!] WARNING: Sudo detected but config was not found.\n    If you rely on local environment variables (like CDDS_ENV_PATH), they may have been wiped.\n    Recommendation: Use "sudo -E cdds" to preserve them.\x1b[0m\n\n` : '';
-			
-			const header = `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service (CDDS)\x1b[0m${debugTag}${sudoTag}\n` + 
-				configPathStr +
-				'\n' + sudoWarning + 'Select an action:';
+			const sudoWarning = rt.isSudo && !existingConfig ? `\x1b[33m[!] WARNING: Sudo detected but config was not found.\n    If you rely on local environment variables (like CDDS_ENV_PATH), they may have been wiped.\n    Recommendation: Use "sudo -E cdds" to preserve them.\x1b[0m\n\n` : '';
+
+			const header = `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service (CDDS)\x1b[0m${debugTag}${sudoTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
 			const action = await selectPrompt(header, menuItems);
 			if (action === 'exit') break;
 			view = action;
@@ -2300,13 +2523,7 @@ Global options (may be placed before or after the command):
 			const nextAction = await runEnvWizard(existingConfig);
 			view = nextAction;
 		} else if (view === 'install_prompt') {
-			const action = await selectPrompt('Which service manager would you like to use?', [
-				...(systemdAvailable ? [{ label: `Systemd (Debian/Ubuntu)${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []),
-				...(isMacOS ? [{ label: `Launchd (macOS LaunchDaemon)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []),
-				...(isWindows ? [{ label: `Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []),
-				...(pm2Available ? [{ label: 'PM2 (detected in PATH)', value: 'pm2' }] : []),
-				{ label: 'Nevermind, return to main menu', value: 'menu' }
-			]);
+			const action = await selectPrompt('Which service manager would you like to use?', [...(systemdAvailable ? [{ label: `Systemd (Debian/Ubuntu)${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []), ...(isMacOS ? [{ label: `Launchd (macOS LaunchDaemon)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'PM2 (detected in PATH)', value: 'pm2' }] : []), { label: 'Nevermind, return to main menu', value: 'menu' }]);
 			view = action;
 		} else if (view === 'daemon') {
 			await runDaemonManager();

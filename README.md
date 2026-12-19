@@ -55,6 +55,7 @@ cdds
 ```
 
 ### CLI Menu Options
+
 When you run `cdds`, you will be greeted by an interactive menu with the following options:
 
 1. **Run .env Configuration Wizard** — a step-by-step wizard to input your Cloudflare credentials, target subdomains, proxy status, IP type, and check interval.
@@ -67,21 +68,21 @@ When you run `cdds`, you will be greeted by an interactive menu with the followi
 
 ### Commands
 
-| Command          | Description                                                      |
-| ---------------- | ---------------------------------------------------------------- |
-| `cdds`           | Open interactive UI (configuration wizard + service manager)     |
-| `cdds start`     | Run the DDNS updater in the **foreground** (blocks terminal)     |
-| `cdds start --dry-run` | Foreground run that only logs what would change, without calling the Cloudflare API |
-| `cdds start --allow-multiple` | Run even if another CDDS instance is already running (single-instance lock is on by default) |
-| `cdds daemon`    | Run the DDNS updater in the **background** (detached process)    |
-| `cdds stop`      | Stop the background daemon                                       |
-| `cdds status`    | Show daemon and installed-service status (`--json` supported) |
-| `cdds check`     | Validate configuration and probe credentials, zones and IP (`--json` supported, exit 1 on failure) |
-| `cdds logs`      | Show daemon logs (`-f` follow, `-n <lines>`, `--systemd`, `--file <path>`) |
-| `cdds config`    | Scriptable config access: `list` / `get` / `set` / `unset` (secrets masked unless `--show-secrets`) |
-| `cdds upgrade`   | Check for updates and optionally run an in-place upgrade         |
-| `cdds version`   | Print the current version (aliases: `--version`, `-v`)           |
-| `cdds help`      | Show help message (aliases: `--help`, `-h`)                      |
+| Command                       | Description                                                                                         |
+| ----------------------------- | --------------------------------------------------------------------------------------------------- |
+| `cdds`                        | Open interactive UI (configuration wizard + service manager)                                        |
+| `cdds start`                  | Run the DDNS updater in the **foreground** (blocks terminal)                                        |
+| `cdds start --dry-run`        | Foreground run that only logs what would change, without calling the Cloudflare API                 |
+| `cdds start --allow-multiple` | Run even if another CDDS instance is already running (single-instance lock is on by default)        |
+| `cdds daemon`                 | Run the DDNS updater in the **background** (detached process)                                       |
+| `cdds stop`                   | Stop the background daemon                                                                          |
+| `cdds status`                 | Show daemon and installed-service status (`--json` supported)                                       |
+| `cdds check`                  | Validate configuration and probe credentials, zones and IP (`--json` supported, exit 1 on failure)  |
+| `cdds logs`                   | Show daemon logs (`-f` follow, `-n <lines>`, `--systemd`, `--file <path>`)                          |
+| `cdds config`                 | Scriptable config access: `list` / `get` / `set` / `unset` (secrets masked unless `--show-secrets`) |
+| `cdds upgrade`                | Check for updates and optionally run an in-place upgrade                                            |
+| `cdds version`                | Print the current version (aliases: `--version`, `-v`)                                              |
+| `cdds help`                   | Show help message (aliases: `--help`, `-h`)                                                         |
 
 The `config` subcommands operate on the file selected by `--env`/`CDDS_ENV_PATH`, preserve non-`CDDS_` lines, write atomically with `0600` permissions, and refuse invalid results:
 
@@ -91,7 +92,6 @@ cdds config get CDDS_TTL             # prints 120
 cdds config set CDDS_TTL=300 CDDS_PROXIED=true
 cdds config unset CDDS_ZONE_ID
 ```
-
 
 ## ⚙️ Configuration
 
@@ -103,35 +103,37 @@ CDDS relies on environment variables for configuration. You can provide these by
 
 ### Environment Variables
 
-| Variable | Description |
-| :--- | :--- |
-| **`CDDS_API_KEY`** | Cloudflare API key or token (Auto-detected based on length/format). |
-| **`CDDS_API_KEY_TYPE`** | Force the credential type instead of auto-detection: `key` (Global API key, requires `CDDS_EMAIL`), `token` (scoped token), or `auto` (default). |
-| **`CDDS_EMAIL`** | Cloudflare account email (only required if using Global API key). |
-| **`CDDS_TARGETS`** | Domains to update (comma separated, e.g., `web.example.com,api.example.com`). |
-| **`CDDS_ZONE_ID`** | Cloudflare zone ID. Auto-discovered if left empty. |
-| **`CDDS_TTL`** | DNS record TTL in seconds (default `60`). |
-| **`CDDS_CHECK_INTERVAL`** | Check interval in minutes (default `5`). |
-| **`CDDS_IP_TYPE`** | IP type to update: `ipv4`, `ipv6`, or `both` for dual-stack (default `ipv4`). |
-| **`CDDS_LOG_LEVEL`** | Verbosity of the log output (`debug`, `info`, `warn`, `error`). Default `info`. |
-| **`CDDS_LOG_FILE`** | Save logs to file. Accepts `true`/`false` (defaults to `cdds.log` in log directory) or a custom absolute/relative path (e.g. `/var/log/custom.log`). The target directory will be created automatically. Note: Defaults to `false` when running as a systemd service. |
-| **`CDDS_LOG_FORMAT`** | Format of the log output (`text`, `json`). Default `text`. |
-| **`CDDS_LOG_MAX_LINES`** | Maximum number of lines to keep in the log file before older lines are removed. Default `1000`. |
-| **`CDDS_PROXIED`** | Enable Cloudflare proxy (orange cloud) (`true`/`false`, default `false`). |
-| **`CDDS_ENV_PATH`** | Override configuration file location. Can be any file name/extension. Defaults to `.env` in the current directory. |
-| **`CDDS_LOGS_DIR`** | Override directory where logs and `.pid` files are saved. Defaults to the config file directory. |
-| **`CDDS_HEALTHCHECK_URL`** | Dead-man's-switch URL (e.g. healthchecks.io) pinged with GET after every update cycle; `<url>/fail` is pinged when the cycle had errors. |
-| **`CDDS_ALLOW_MULTIPLE_INSTANCES`** | Allow running multiple CDDS instances at once (`true`/`false`, default `false` — single-instance lock is enforced). Equivalent to the `--allow-multiple` flag. |
+| Variable                            | Description                                                                                                                                                                                                                                                           |
+| :---------------------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`CDDS_API_KEY`**                  | Cloudflare API key or token (Auto-detected based on length/format).                                                                                                                                                                                                   |
+| **`CDDS_API_KEY_TYPE`**             | Force the credential type instead of auto-detection: `key` (Global API key, requires `CDDS_EMAIL`), `token` (scoped token), or `auto` (default).                                                                                                                      |
+| **`CDDS_EMAIL`**                    | Cloudflare account email (only required if using Global API key).                                                                                                                                                                                                     |
+| **`CDDS_TARGETS`**                  | Domains to update (comma separated, e.g., `web.example.com,api.example.com`).                                                                                                                                                                                         |
+| **`CDDS_ZONE_ID`**                  | Cloudflare zone ID. Auto-discovered if left empty.                                                                                                                                                                                                                    |
+| **`CDDS_TTL`**                      | DNS record TTL in seconds (default `60`).                                                                                                                                                                                                                             |
+| **`CDDS_CHECK_INTERVAL`**           | Check interval in minutes (default `5`).                                                                                                                                                                                                                              |
+| **`CDDS_IP_TYPE`**                  | IP type to update: `ipv4`, `ipv6`, or `both` for dual-stack (default `ipv4`).                                                                                                                                                                                         |
+| **`CDDS_LOG_LEVEL`**                | Verbosity of the log output (`debug`, `info`, `warn`, `error`). Default `info`.                                                                                                                                                                                       |
+| **`CDDS_LOG_FILE`**                 | Save logs to file. Accepts `true`/`false` (defaults to `cdds.log` in log directory) or a custom absolute/relative path (e.g. `/var/log/custom.log`). The target directory will be created automatically. Note: Defaults to `false` when running as a systemd service. |
+| **`CDDS_LOG_FORMAT`**               | Format of the log output (`text`, `json`). Default `text`.                                                                                                                                                                                                            |
+| **`CDDS_LOG_MAX_LINES`**            | Maximum number of lines to keep in the log file before older lines are removed. Default `1000`.                                                                                                                                                                       |
+| **`CDDS_PROXIED`**                  | Enable Cloudflare proxy (orange cloud) (`true`/`false`, default `false`).                                                                                                                                                                                             |
+| **`CDDS_ENV_PATH`**                 | Override configuration file location. Can be any file name/extension. Defaults to `.env` in the current directory.                                                                                                                                                    |
+| **`CDDS_LOGS_DIR`**                 | Override directory where logs and `.pid` files are saved. Defaults to the config file directory.                                                                                                                                                                      |
+| **`CDDS_HEALTHCHECK_URL`**          | Dead-man's-switch URL (e.g. healthchecks.io) pinged with GET after every update cycle; `<url>/fail` is pinged when the cycle had errors.                                                                                                                              |
+| **`CDDS_ALLOW_MULTIPLE_INSTANCES`** | Allow running multiple CDDS instances at once (`true`/`false`, default `false` — single-instance lock is enforced). Equivalent to the `--allow-multiple` flag.                                                                                                        |
 
 ### Example Configurations
 
 **Minimal Configuration** (using an API Token and relying on defaults):
+
 ```sh
 CDDS_API_KEY=YOUR_CLOUDFLARE_API_TOKEN
 CDDS_TARGETS=home.yourdomain.com
 ```
 
 **Full Configuration** (with all options customized):
+
 ```zsh
 CDDS_API_KEY=YOUR_CLOUDFLARE_GLOBAL_API_KEY
 CDDS_EMAIL=your_email@example.com
@@ -149,9 +151,11 @@ CDDS_LOGS_DIR=/var/log/cdds
 ```
 
 ## 📜 Changelog
+
 All notable changes to this project are documented in the [CHANGELOG.md](CHANGELOG.md) file.
 
 ## 📝 License
+
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ---

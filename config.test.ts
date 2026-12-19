@@ -2,11 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig,
-  logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer,
-} from "./config.ts";
-
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, logPassesFilter, writeConfigFileAtomic, formatTimestamp, LineBuffer } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -17,15 +13,7 @@ const validEnv: Record<string, string> = {
 
 describe("parseEnvText", () => {
   test("handles export prefix, quotes, inline comments and '=' in values", () => {
-    const env = parseEnvText([
-      "# comment",
-      "",
-      "export CDDS_API_KEY=abc=def",
-      'CDDS_DISCORD_MESSAGE_FORMAT="**[{level}]** hi # there"',
-      "CDDS_TARGETS='a.example.com,b.example.com'",
-      "CDDS_TTL=120 # minutes comment",
-      "NO_EQUALS_LINE",
-    ].join("\n"));
+    const env = parseEnvText(["# comment", "", "export CDDS_API_KEY=abc=def", 'CDDS_DISCORD_MESSAGE_FORMAT="**[{level}]** hi # there"', "CDDS_TARGETS='a.example.com,b.example.com'", "CDDS_TTL=120 # minutes comment", "NO_EQUALS_LINE"].join("\n"));
     expect(env.CDDS_API_KEY).toBe("abc=def");
     expect(env.CDDS_DISCORD_MESSAGE_FORMAT).toBe("**[{level}]** hi # there");
     expect(env.CDDS_TARGETS).toBe("a.example.com,b.example.com");

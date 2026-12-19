@@ -134,7 +134,10 @@ export function parseEnvText(text: string): Record<string, string> {
     if (!trimmed || trimmed.startsWith("#")) continue;
     const eqIndex = trimmed.indexOf("=");
     if (eqIndex === -1) continue;
-    const key = trimmed.slice(0, eqIndex).trim().replace(/^export\s+/, "");
+    const key = trimmed
+      .slice(0, eqIndex)
+      .trim()
+      .replace(/^export\s+/, "");
     if (!key) continue;
     env[key] = unquoteValue(trimmed.slice(eqIndex + 1));
   }
@@ -168,7 +171,9 @@ export function writeConfigFileAtomic(path: string, content: string): void {
     writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
     renameSync(tmp, path);
   } catch (e) {
-    try { unlinkSync(tmp); } catch {}
+    try {
+      unlinkSync(tmp);
+    } catch {}
     throw e;
   }
 }
@@ -244,7 +249,7 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logEndpointLevel: env.CDDS_LOG_ENDPOINT_LEVEL ? (env.CDDS_LOG_ENDPOINT_LEVEL.toLowerCase() as LogLevel) : undefined,
     discordUsername: env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS",
     discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT ?? "**[{level}]** {message}",
-    logFormat: ((env.CDDS_LOG_FORMAT ?? "text").toLowerCase() as "text" | "json"),
+    logFormat: (env.CDDS_LOG_FORMAT ?? "text").toLowerCase() as "text" | "json",
     logLevel: logLevelRaw as LogLevel,
     logMaxLines: parseNumberOrNaN(env.CDDS_LOG_MAX_LINES, "1000"),
     proxied: env.CDDS_PROXIED?.toLowerCase() === "true",
