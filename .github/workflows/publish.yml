@@ -155,11 +155,18 @@ jobs:
       # 9. Create the GitHub Release (tag v<version>) with this version's
       # CHANGELOG section as notes. Skipped when the release already exists
       # (e.g. a re-run after a successful publish).
+      # Uses the PAT from repo secrets (fine-grained: Contents read+write on
+      # this repository) so the release is authored by the repo owner account
+      # instead of the github-actions bot. Requires secret named PAT.
       - name: Create GitHub Release
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.PAT }}
           RESOLVED_VERSION: ${{ needs.check-version.outputs.version }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "Missing PAT secret: add a fine-grained PAT (Contents: Read and write) as the PAT repository secret."
+            exit 1
+          fi
           TAG="v$RESOLVED_VERSION"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG already exists. Skipping."
