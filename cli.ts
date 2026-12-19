@@ -13,7 +13,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -526,6 +526,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	let interval = existingVars['CDDS_CHECK_INTERVAL'] || initialConfig?.checkIntervalMinutes?.toString() || '5';
 	let ipType = existingVars['CDDS_IP_TYPE'] || initialConfig?.ipType || 'ipv4';
 	let logs = existingVars['CDDS_LOG_LEVEL'] || (initialConfig?.logLevel !== 'error' ? 'info' : 'error');
+	let logCategoriesEnabled = new Set<string>(parseLogCategories(existingVars['CDDS_LOG_CATEGORIES']) ?? [...LOG_CATEGORIES]);
 	let proxied = existingVars['CDDS_PROXIED'] || (initialConfig?.proxied ? 'true' : 'false');
 	let logConsole = existingVars['CDDS_LOG_CONSOLE'] || (initialConfig?.logConsole === false ? 'false' : 'true');
 	let logFile = existingVars['CDDS_LOG_FILE'] || 'false';
@@ -657,6 +658,22 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 				logConsole = 'false';
 				logFile = 'false';
 				logEndpoint = 'false';
+			},
+		},
+		{
+			condition: () => masterLogs === 'true',
+			action: async () => {
+				const labels: Record<string, string> = { startup: 'Startup & schedule', ip_lookup: 'IP lookup', ip_change: 'IP address changes', zone_discovery: 'Zone discovery', dns_records: 'DNS records listing', dns_updates: 'DNS updates', duplicates: 'Duplicate cleanup', verification: 'Propagation verification', errors: 'Errors' };
+				let cursor = 0;
+				for (;;) {
+					const options: Array<{ label: string; value: string }> = LOG_CATEGORIES.map((c) => ({ label: `${labels[c]} [${logCategoriesEnabled.has(c) ? 'ON' : 'OFF'}]`, value: c }));
+					options.push({ label: 'Done', value: '__done' });
+					const choice = await selectPrompt('Log categories (select a category to toggle ON/OFF):', options, cursor, true);
+					if (choice === '__done') break;
+					if (logCategoriesEnabled.has(choice)) logCategoriesEnabled.delete(choice);
+					else logCategoriesEnabled.add(choice);
+					cursor = Math.max(0, LOG_CATEGORIES.indexOf(choice as (typeof LOG_CATEGORIES)[number]));
+				}
 			},
 		},
 		{
@@ -825,6 +842,11 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	existingVars['CDDS_IP_TYPE'] = ipType;
 	existingVars['CDDS_PROXIED'] = proxied;
 	existingVars['CDDS_LOG_LEVEL'] = logs;
+	{
+		const enabledCats = LOG_CATEGORIES.filter((c) => logCategoriesEnabled.has(c));
+		if (enabledCats.length === LOG_CATEGORIES.length) delete existingVars['CDDS_LOG_CATEGORIES'];
+		else existingVars['CDDS_LOG_CATEGORIES'] = enabledCats.join(',');
+	}
 	existingVars['CDDS_LOG_CONSOLE'] = logConsole;
 	existingVars['CDDS_LOG_FILE'] = logFile;
 	if (logEndpoint !== 'false') {
