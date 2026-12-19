@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.17.0] - 2026-12-19
+
+### Added
+- **`cdds check`**: New diagnostic command that validates the effective configuration and probes the Cloudflare API (credentials, zone discovery per target) and public IP lookup. Supports `--json`; exits non-zero when any check fails.
+- **`cdds logs`**: New command to view daemon logs from the log file (`-f`/`--follow`, `-n <lines>`, `--file <path>`) or the systemd journal (`--systemd`); falls back to the journal automatically when no log file exists but the systemd unit is installed.
+- **`cdds status` now reports all services**: In addition to the built-in daemon, status shows systemd, PM2, launchd and Windows Task Scheduler states where applicable, with `--json` output for scripting.
+- **Single-instance lock**: The daemon now refuses to start when another CDDS instance is already running (lock file `cdds.lock` next to the logs). Bypass per run with `--allow-multiple` or permanently with `CDDS_ALLOW_MULTIPLE_INSTANCES=true`.
+- **Healthcheck ping**: New `CDDS_HEALTHCHECK_URL` option — after every update cycle the URL is pinged (healthchecks.io style), or `<url>/fail` when the cycle had errors, so a dead daemon stops being silent.
+- **Stronger DNS verification**: After a write, propagation is confirmed through independent public resolvers over DNS-over-HTTPS (Cloudflare and Google) in addition to the Cloudflare API read-back. Proxied records skip the resolver check because public resolvers only see edge IPs.
+
+### Changed
+- **Shutdown interrupts in-flight work**: SIGINT/SIGTERM now abort running requests and sleeps mid-cycle instead of only taking effect between cycles.
+- **Non-blocking log rotation**: Log file writes and trimming now run through an async queue driven by an in-memory tail buffer instead of synchronous whole-file reads/writes.
+- **Removed the `datr` dependency**: Timestamps are now formatted by the built-in `formatTimestamp` helper with identical output.
+
+### Fixed
+- **Packaging**: The published npm tarball now contains only the current release's CHANGELOG section (full history stays in the repository), via `prepack`/`postpack` hooks.
+
+---
+
 ## [1.16.0] - 2026-12-19
 
 ### Fixed

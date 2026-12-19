@@ -70,9 +70,12 @@ When you run `cdds`, you will be greeted by an interactive menu with the followi
 | `cdds`           | Open interactive UI (configuration wizard + service manager)     |
 | `cdds start`     | Run the DDNS updater in the **foreground** (blocks terminal)     |
 | `cdds start --dry-run` | Foreground run that only logs what would change, without calling the Cloudflare API |
+| `cdds start --allow-multiple` | Run even if another CDDS instance is already running (single-instance lock is on by default) |
 | `cdds daemon`    | Run the DDNS updater in the **background** (detached process)    |
 | `cdds stop`      | Stop the background daemon                                       |
-| `cdds status`    | Check if the background daemon is currently running              |
+| `cdds status`    | Show daemon and installed-service status (`--json` supported) |
+| `cdds check`     | Validate configuration and probe credentials, zones and IP (`--json` supported, exit 1 on failure) |
+| `cdds logs`      | Show daemon logs (`-f` follow, `-n <lines>`, `--systemd`, `--file <path>`) |
 | `cdds upgrade`   | Check for updates and optionally run an in-place upgrade         |
 | `cdds version`   | Print the current version (aliases: `--version`, `-v`)           |
 | `cdds help`      | Show help message (aliases: `--help`, `-h`)                      |
@@ -105,6 +108,8 @@ CDDS relies on environment variables for configuration. You can provide these by
 | **`CDDS_PROXIED`** | Enable Cloudflare proxy (orange cloud) (`true`/`false`, default `false`). |
 | **`CDDS_ENV_PATH`** | Override configuration file location. Can be any file name/extension. Defaults to `.env` in the current directory. |
 | **`CDDS_LOGS_DIR`** | Override directory where logs and `.pid` files are saved. Defaults to the config file directory. |
+| **`CDDS_HEALTHCHECK_URL`** | Dead-man's-switch URL (e.g. healthchecks.io) pinged with GET after every update cycle; `<url>/fail` is pinged when the cycle had errors. |
+| **`CDDS_ALLOW_MULTIPLE_INSTANCES`** | Allow running multiple CDDS instances at once (`true`/`false`, default `false` — single-instance lock is enforced). Equivalent to the `--allow-multiple` flag. |
 
 ### Example Configurations
 

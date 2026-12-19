@@ -1,6 +1,6 @@
 {
   "name": "cloudflare-dynamic-dns-service",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "description": "Monitors your IP address and updates Cloudflare DNS records automatically",
   "type": "module",
   "main": "dist/main.js",
@@ -13,13 +13,13 @@
     "build": "tsdown",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "prepack": "bun run build"
+    "prepack": "bun run build && bun run scripts/trim-changelog.ts --trim",
+    "postpack": "bun run scripts/trim-changelog.ts --restore"
   },
   "bin": {
     "cdds": "./dist/cli.js"
   },
   "dependencies": {
-    "datr": "^4.0.0",
     "gip": "4.0.0"
   },
   "devDependencies": {
