@@ -239,6 +239,10 @@ const clearScreen = () => {
 const textPrompt = (question: string, defaultValue: string = '', allowSaveAction: boolean = false, secret: boolean = false): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		let currentDefault = defaultValue;
+		// Masked-input state, kept outside startMasked so that reveal/hide
+		// restarts preserve whatever was already typed.
+		let maskedValue = '';
+		let revealed = false;
 
 		const render = () => {
 			process.stdout.write('\x1B[2J\x1B[0;0H');
@@ -249,10 +253,11 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 				hints.push('Ctrl+S to save');
 			}
 			if (currentDefault) hints.push('Ctrl+D to clear');
+			if (secret && process.stdin.isTTY) hints.push(revealed ? 'Ctrl+H to hide' : 'Ctrl+H to reveal');
 			if (hints.length > 0) console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
 			console.log();
 			if (secret) {
-				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault ? '•••••••• (hidden)' : '(empty)'}\x1b[0m`);
+				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault ? (revealed ? currentDefault : '•••••••• (hidden)') : '(empty)'}\x1b[0m`);
 			} else if (currentDefault) {
 				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault}\x1b[0m`);
 			} else {
@@ -263,9 +268,8 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 
 		// Masked input for secrets: raw-mode reader that echoes bullets, never the value.
 		const startMasked = () => {
-			let value = '';
 			const prefix = `\x1b[32m❯\x1b[0m `;
-			process.stdout.write(prefix);
+			process.stdout.write(prefix + (revealed ? maskedValue : '•'.repeat(maskedValue.length)));
 			const cleanupMasked = () => {
 				if (process.stdin.isTTY) process.stdin.setRawMode(false);
 				process.stdin.removeListener('keypress', onKey);
@@ -300,27 +304,37 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 						// prompts do — otherwise Enter silently restores it and
 						// the header keeps showing "(hidden)" for an empty value.
 						currentDefault = '';
+						maskedValue = '';
 						cleanupMasked();
 						setImmediate(startPrompt);
 					} else {
-						value = '';
+						maskedValue = '';
 						process.stdout.write(`\r\x1b[2K${prefix}`);
 					}
 					return;
 				}
-				if (key.name === 'return' || key.name === 'enter') {
+				if (key.sequence === '\b') {
+					// Ctrl+H sends 0x08, which readline reports as name "backspace";
+					// it is distinguished from the Backspace key (0x7f) by sequence.
+					// Toggle reveal/hide and re-render (typed text is preserved).
+					revealed = !revealed;
 					cleanupMasked();
-					resolve(value.trim() || currentDefault);
+					setImmediate(startPrompt);
 					return;
 				}
-				if ((key.name === 'backspace' || key.name === 'delete') && value.length > 0) {
-					value = value.slice(0, -1);
+				if (key.name === 'return' || key.name === 'enter') {
+					cleanupMasked();
+					resolve(maskedValue.trim() || currentDefault);
+					return;
+				}
+				if ((key.name === 'backspace' || key.name === 'delete') && maskedValue.length > 0) {
+					maskedValue = maskedValue.slice(0, -1);
 					process.stdout.write('\b \b');
 					return;
 				}
 				if (str && str.length === 1 && !key.ctrl && !key.meta && str >= ' ') {
-					value += str;
-					process.stdout.write('•');
+					maskedValue += str;
+					process.stdout.write(revealed ? str : '•');
 				}
 			};
 			if (process.stdin.isTTY) process.stdin.setRawMode(true);
