@@ -163,6 +163,15 @@ export class EndpointBatcher {
   }
 }
 
+/** One log endpoint with its own logging options. The first endpoint uses the legacy unsuffixed variables (CDDS_LOG_ENDPOINT etc.); additional endpoints are indexed (CDDS_LOG_ENDPOINT_2, _3, ...). */
+export interface EndpointConfig {
+  url: string;
+  categories?: LogCategory[];
+  batchSeconds: number;
+  discordUsername?: string;
+  discordMessageFormat?: string;
+}
+
 export interface CloudflareConfig {
   apiKey: string;
   apiKeyType: "key" | "token";
@@ -184,6 +193,8 @@ export interface CloudflareConfig {
   logConsoleCategories?: LogCategory[];
   logFileCategories?: LogCategory[];
   logEndpointCategories?: LogCategory[];
+  /** All configured log endpoints (primary first); undefined/empty = none. */
+  logEndpoints?: EndpointConfig[];
   /** Seconds between batched endpoint POSTs (0 = immediate per-record delivery). */
   endpointBatchSeconds: number;
   proxied?: boolean;
@@ -581,6 +592,41 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
   }
   const ipTypeRaw = (env.CDDS_IP_TYPE ?? "ipv4").toLowerCase();
 
+  // Multiple log endpoints: the primary one uses the legacy unsuffixed
+  // variables; additional ones are indexed (CDDS_LOG_ENDPOINT_2, _3, ...),
+  // each with its own categories/batch/Discord options.
+  const defaultDiscordFormat = "[{timestamp}] **[{level}]** {message}";
+  const primaryEndpointCategories = parseLogCategories(env.CDDS_LOG_ENDPOINT_CATEGORIES) ?? legacyLogLevelToCategories(legacyEndpointLevel);
+  const logEndpoints: EndpointConfig[] = [];
+  if (logEndpoint) {
+    logEndpoints.push({
+      url: logEndpoint,
+      categories: primaryEndpointCategories,
+      batchSeconds: parseNumberOrNaN(env.CDDS_ENDPOINT_BATCH_SECONDS, "60"),
+      discordUsername: env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS",
+      discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT ?? defaultDiscordFormat,
+    });
+  }
+  const indexedEndpointIdx = [
+    ...new Set(
+      Object.keys(env)
+        .map((k) => /^CDDS_LOG_ENDPOINT_(\d+)$/.exec(k)?.[1])
+        .filter((v): v is string => Boolean(v))
+        .map(Number),
+    ),
+  ].sort((a, b) => a - b);
+  for (const n of indexedEndpointIdx) {
+    const rawUrl = env[`CDDS_LOG_ENDPOINT_${n}`]?.trim() ?? "";
+    if (!rawUrl || rawUrl.toLowerCase() === "false") continue;
+    logEndpoints.push({
+      url: rawUrl,
+      categories: parseLogCategories(env[`CDDS_LOG_ENDPOINT_${n}_CATEGORIES`]),
+      batchSeconds: parseNumberOrNaN(env[`CDDS_LOG_ENDPOINT_${n}_BATCH_SECONDS`] ?? env.CDDS_ENDPOINT_BATCH_SECONDS, "60"),
+      discordUsername: env[`CDDS_LOG_ENDPOINT_${n}_DISCORD_USERNAME`] || env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS",
+      discordMessageFormat: env[`CDDS_LOG_ENDPOINT_${n}_DISCORD_MESSAGE_FORMAT`] ?? env.CDDS_DISCORD_MESSAGE_FORMAT ?? defaultDiscordFormat,
+    });
+  }
+
   return {
     apiKey,
     apiKeyType: resolveApiKeyType(apiKey, env.CDDS_API_KEY_TYPE),
@@ -591,16 +637,17 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logs: true,
     logConsole: env.CDDS_LOG_CONSOLE !== "false",
     logFile,
-    logEndpoint,
-    discordUsername: env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS",
-    discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT ?? "[{timestamp}] **[{level}]** {message}",
+    logEndpoint: (logEndpoints[0]?.url ?? false) as string | false,
+    discordUsername: logEndpoints[0]?.discordUsername ?? (env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS"),
+    discordMessageFormat: logEndpoints[0]?.discordMessageFormat ?? env.CDDS_DISCORD_MESSAGE_FORMAT ?? "[{timestamp}] **[{level}]** {message}",
     logFormat: (env.CDDS_LOG_FORMAT ?? "text").toLowerCase() as "text" | "json",
     logMaxLines: parseNumberOrNaN(env.CDDS_LOG_MAX_LINES, "1000"),
     logCategories: parseLogCategories(env.CDDS_LOG_CATEGORIES) ?? legacyLogLevelToCategories(legacyLevel),
     logConsoleCategories: parseLogCategories(env.CDDS_LOG_CONSOLE_CATEGORIES),
     logFileCategories: parseLogCategories(env.CDDS_LOG_FILE_CATEGORIES),
-    logEndpointCategories: parseLogCategories(env.CDDS_LOG_ENDPOINT_CATEGORIES) ?? legacyLogLevelToCategories(legacyEndpointLevel),
-    endpointBatchSeconds: parseNumberOrNaN(env.CDDS_ENDPOINT_BATCH_SECONDS, "60"),
+    logEndpointCategories: primaryEndpointCategories,
+    logEndpoints,
+    endpointBatchSeconds: logEndpoints[0]?.batchSeconds ?? parseNumberOrNaN(env.CDDS_ENDPOINT_BATCH_SECONDS, "60"),
     proxied: env.CDDS_PROXIED?.toLowerCase() === "true",
     healthcheckUrl: env.CDDS_HEALTHCHECK_URL?.trim() ? env.CDDS_HEALTHCHECK_URL.trim() : undefined,
     allowMultipleInstances: ["true", "1", "yes"].includes((env.CDDS_ALLOW_MULTIPLE_INSTANCES ?? "").toLowerCase()),
@@ -668,6 +715,23 @@ export function validateConfig(config: CloudflareConfig): void {
   }
   if (!Number.isFinite(config.endpointBatchSeconds) || !Number.isInteger(config.endpointBatchSeconds) || config.endpointBatchSeconds < 0 || config.endpointBatchSeconds > 3600) {
     throw new Error(`CDDS_ENDPOINT_BATCH_SECONDS must be an integer between 0 and 3600 (got: ${config.endpointBatchSeconds})`);
+  }
+  for (const ep of config.logEndpoints ?? []) {
+    try {
+      const url = new URL(ep.url);
+      if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error();
+    } catch {
+      throw new Error(`Invalid log endpoint URL: ${ep.url}`);
+    }
+    if (!Number.isFinite(ep.batchSeconds) || !Number.isInteger(ep.batchSeconds) || ep.batchSeconds < 0 || ep.batchSeconds > 3600) {
+      throw new Error(`Endpoint batch seconds must be an integer between 0 and 3600 (got: ${ep.batchSeconds} for ${ep.url})`);
+    }
+    if (ep.categories) {
+      const unknown = ep.categories.filter((c) => !(LOG_CATEGORIES as readonly string[]).includes(c));
+      if (unknown.length > 0) {
+        throw new Error(`Unknown log categories: ${unknown.join(", ")} (valid: ${LOG_CATEGORIES.join(", ")})`);
+      }
+    }
   }
   if (config.healthcheckUrl) {
     try {

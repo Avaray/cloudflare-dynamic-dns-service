@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Multiple log endpoints**: Any number of endpoints can receive logs simultaneously, each with its own options. The first uses the existing `CDDS_LOG_ENDPOINT`/`CDDS_LOG_ENDPOINT_CATEGORIES`/`CDDS_ENDPOINT_BATCH_SECONDS`/Discord variables (fully backward compatible); additional ones are indexed (`CDDS_LOG_ENDPOINT_2`, `_3`, ... with `_CATEGORIES`, `_BATCH_SECONDS`, `_DISCORD_USERNAME`, `_DISCORD_MESSAGE_FORMAT` suffixes). The daemon batches per endpoint and gates records per endpoint; test notifications and update notifications go to all endpoints. The wizard loops per endpoint ("Add another endpoint?"), shows the detected kind (Discord/Slack/Telegram/Generic) live in the URL field header and in the category-list title, and offers **Use from previous** under Done in category lists after the first endpoint to clone the previous endpoint's categories (then tweakable with the usual toggles, Ctrl+T and Ctrl+R).
+
 - **Endpoint batching (anti-spam)**: Log-endpoint records are now buffered and flushed as one combined POST per `CDDS_ENDPOINT_BATCH_SECONDS` window (default 60, 0 = legacy immediate per-record delivery). Consecutive identical records are coalesced into `×N` summary lines, the batch is size-capped with an overflow-suppressed footer, and `errors`/`ip_change` records flush the pending batch immediately. Pending records are flushed on shutdown. Console/file sinks are unaffected; per-endpoint category toggles still apply before batching.
 
 ---

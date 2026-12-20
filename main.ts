@@ -2,7 +2,7 @@ import gip from "gip";
 import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, buildEndpointPayload, EndpointBatcher, getInstalledVersion, writeDaemonState, type CloudflareConfig, type LogCategory } from "./config.ts";
+import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, buildEndpointPayload, EndpointBatcher, getInstalledVersion, writeDaemonState, type CloudflareConfig, type EndpointConfig, type LogCategory } from "./config.ts";
 
 applyEarlyEnvArg();
 loadDotEnv();
@@ -965,27 +965,44 @@ export async function startDaemon() {
       .catch(() => {});
   }
 
-  // Endpoint records are batched (one POST per window) to avoid channel spam
-  // and webhook rate limits; CDDS_ENDPOINT_BATCH_SECONDS=0 keeps the legacy
-  // immediate per-record delivery below.
-  const endpointBatcher =
-    config.logEndpoint && config.endpointBatchSeconds > 0
-      ? new EndpointBatcher({
-          windowMs: config.endpointBatchSeconds * 1000,
-          send: async (text, first) => {
-            const endpoint = config.logEndpoint as string;
-            const { payload } = buildEndpointPayload(endpoint, { level: first.level, tag: first.tag, timestamp: first.timestamp, message: text }, { discordUsername: config.discordUsername, discordMessageFormat: "{message}" });
-            const ac = new AbortController();
-            const t = setTimeout(() => ac.abort(), 5000);
-            try {
-              await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: ac.signal });
-            } finally {
-              clearTimeout(t);
-            }
-          },
-        })
-      : null;
-  endpointBatcher?.start();
+  // Log endpoints (one or more): each gets its own batcher (or immediate
+  // delivery when its batchSeconds is 0) and its own category gate. Records
+  // are batched per endpoint to avoid channel spam / webhook rate limits.
+  const endpointConfigs: EndpointConfig[] = config.logEndpoints?.length ? config.logEndpoints : config.logEndpoint ? [{ url: config.logEndpoint, categories: config.logEndpointCategories, batchSeconds: config.endpointBatchSeconds, discordUsername: config.discordUsername, discordMessageFormat: config.discordMessageFormat }] : [];
+
+  function sendEndpointNow(epCfg: EndpointConfig, level: string, tag: string, ts: string, message: string): void {
+    const { payload } = buildEndpointPayload(epCfg.url, { level, tag, timestamp: ts, message }, { discordUsername: epCfg.discordUsername, discordMessageFormat: epCfg.discordMessageFormat });
+    const ac = new AbortController();
+    const t = setTimeout(() => ac.abort(), 5000);
+    fetch(epCfg.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: ac.signal })
+      .catch(() => {})
+      .finally(() => clearTimeout(t));
+  }
+
+  interface EndpointRuntime {
+    cfg: EndpointConfig;
+    batcher: EndpointBatcher | null;
+  }
+  const endpointRuntimes: EndpointRuntime[] = endpointConfigs.map((epCfg) => {
+    const batcher =
+      epCfg.batchSeconds > 0
+        ? new EndpointBatcher({
+            windowMs: epCfg.batchSeconds * 1000,
+            send: async (text, first) => {
+              const { payload } = buildEndpointPayload(epCfg.url, { level: first.level, tag: first.tag, timestamp: first.timestamp, message: text }, { discordUsername: epCfg.discordUsername, discordMessageFormat: "{message}" });
+              const ac = new AbortController();
+              const t = setTimeout(() => ac.abort(), 5000);
+              try {
+                await fetch(epCfg.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: ac.signal });
+              } finally {
+                clearTimeout(t);
+              }
+            },
+          })
+        : null;
+    batcher?.start();
+    return { cfg: epCfg, batcher };
+  });
 
   function formatArg(a: any): string {
     if (typeof a === "string") return a;
@@ -1004,8 +1021,8 @@ export async function startDaemon() {
     const passesSink = (sinkCategories?: LogCategory[]) => !category || categoryEnabled(sinkCategories ?? config.logCategories, category);
     const passesConsole = passesSink(config.logConsoleCategories);
     const passesFile = passesSink(config.logFileCategories);
-    const passesEndpoint = !!config.logEndpoint && passesSink(config.logEndpointCategories);
-    if (!passesConsole && !passesFile && !passesEndpoint) return;
+    const anyEndpointPasses = endpointRuntimes.some((rt) => passesSink(rt.cfg.categories));
+    if (!passesConsole && !passesFile && !anyEndpointPasses) return;
 
     const ts = formatTimestamp();
     const rawMsg = args.map(formatArg).join(" ");
@@ -1052,24 +1069,10 @@ export async function startDaemon() {
       });
     }
 
-    const endpoint = config.logEndpoint;
-    if (passesEndpoint && endpoint) {
-      if (endpointBatcher) {
-        void endpointBatcher.push({ level, tag, timestamp: ts, message: cleanMsg, category });
-      } else {
-        const { payload } = buildEndpointPayload(endpoint, { level, tag, timestamp: ts, message: cleanMsg }, { discordUsername: config.discordUsername, discordMessageFormat: config.discordMessageFormat });
-
-        const epController = new AbortController();
-        const epTimer = setTimeout(() => epController.abort(), 5000);
-        fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-          signal: epController.signal,
-        })
-          .catch(() => {})
-          .finally(() => clearTimeout(epTimer));
-      }
+    for (const rt of endpointRuntimes) {
+      if (!passesSink(rt.cfg.categories)) continue;
+      if (rt.batcher) void rt.batcher.push({ level, tag, timestamp: ts, message: cleanMsg, category });
+      else sendEndpointNow(rt.cfg, level, tag, ts, cleanMsg);
     }
   }
 
@@ -1120,8 +1123,8 @@ export async function startDaemon() {
     } finally {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
-      endpointBatcher?.stop();
-      await endpointBatcher?.flush().catch(() => {});
+      for (const rt of endpointRuntimes) rt.batcher?.stop();
+      await Promise.all(endpointRuntimes.map((rt) => rt.batcher?.flush().catch(() => {})));
       instanceLock?.release();
       await fileQueue;
     }

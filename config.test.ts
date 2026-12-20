@@ -373,6 +373,33 @@ describe("endpoint batching", () => {
     expect(sent[0]).not.toContain("three");
   });
 
+  test("multiple endpoints: legacy primary plus indexed with per-endpoint options", () => {
+    const cfg = buildConfig({
+      ...validEnv,
+      CDDS_LOG_ENDPOINT: "https://discord.com/api/webhooks/1/a",
+      CDDS_LOG_ENDPOINT_CATEGORIES: "errors",
+      CDDS_ENDPOINT_BATCH_SECONDS: "30",
+      CDDS_LOG_ENDPOINT_2: "https://hooks.slack.com/services/x",
+      CDDS_LOG_ENDPOINT_2_CATEGORIES: "ip_change",
+      CDDS_LOG_ENDPOINT_2_BATCH_SECONDS: "5",
+      CDDS_LOG_ENDPOINT_3: "https://example.com/hook",
+    });
+    expect(cfg.logEndpoints?.length).toBe(3);
+    expect(cfg.logEndpoints?.[0].url).toBe("https://discord.com/api/webhooks/1/a");
+    expect(cfg.logEndpoints?.[0].categories).toEqual(["errors"]);
+    expect(cfg.logEndpoints?.[0].batchSeconds).toBe(30);
+    expect(cfg.logEndpoints?.[1].categories).toEqual(["ip_change"]);
+    expect(cfg.logEndpoints?.[1].batchSeconds).toBe(5);
+    expect(cfg.logEndpoints?.[2].batchSeconds).toBe(30);
+    expect(cfg.logEndpoint).toBe("https://discord.com/api/webhooks/1/a");
+    expect(() => validateConfig(cfg)).not.toThrow();
+  });
+
+  test("invalid indexed endpoint URL/batch is rejected", () => {
+    expect(() => validateConfig(buildConfig({ ...validEnv, CDDS_LOG_ENDPOINT_2: "not-a-url" }))).toThrow("Invalid log endpoint URL");
+    expect(() => validateConfig(buildConfig({ ...validEnv, CDDS_LOG_ENDPOINT: "https://example.com/h", CDDS_LOG_ENDPOINT_2: "https://example.com/h2", CDDS_LOG_ENDPOINT_2_BATCH_SECONDS: "-1" }))).toThrow("Endpoint batch seconds");
+  });
+
   test("CDDS_ENDPOINT_BATCH_SECONDS defaults to 60 and is validated", () => {
     expect(buildConfig({ ...validEnv }).endpointBatchSeconds).toBe(60);
     expect(buildConfig({ ...validEnv, CDDS_ENDPOINT_BATCH_SECONDS: "0" }).endpointBatchSeconds).toBe(0);

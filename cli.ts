@@ -14,7 +14,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, buildEndpointPayload, getInstalledVersion, normalizeVersion, parseVersionOutput, readDaemonState, readLastSeenVersion, writeLastSeenVersion, shortCommitHash, readGitHead, writeGitHead, clearGitHead, readLastNotifiedUpdate, writeLastNotifiedUpdate, detectPreferredRuntime, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, buildEndpointPayload, detectEndpointKind, getInstalledVersion, normalizeVersion, parseVersionOutput, readDaemonState, readLastSeenVersion, writeLastSeenVersion, shortCommitHash, readGitHead, writeGitHead, clearGitHead, readLastNotifiedUpdate, writeLastNotifiedUpdate, detectPreferredRuntime, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -306,7 +306,22 @@ const navError = (direction: 'BACK' | 'FORWARD', value: string): Error & { value
 	return e;
 };
 
-const textPrompt = (question: string, defaultValue: string = '', allowSaveAction: boolean = false, secret: boolean = false): Promise<string> => {
+/** Human label for a detected endpoint kind, or null for an empty value. */
+const endpointKindLabel = (url: string): string | null => {
+	if (!url.trim()) return null;
+	switch (detectEndpointKind(url)) {
+		case 'discord':
+			return 'Discord';
+		case 'slack':
+			return 'Slack';
+		case 'telegram':
+			return 'Telegram';
+		default:
+			return 'Generic';
+	}
+};
+
+const textPrompt = (question: string, defaultValue: string = '', allowSaveAction: boolean = false, secret: boolean = false, detectEndpointKindLabel: boolean = false): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		let currentDefault = defaultValue;
 		const originalDefault = defaultValue;
@@ -314,11 +329,14 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 		// restarts preserve whatever was already typed.
 		let maskedValue = '';
 		let revealed = false;
+		let lastKindLabel: string | null = null;
 
 		const render = () => {
 			process.stdout.write('\x1B[2J\x1B[0;0H');
 			const titleColor = allowSaveAction ? '\x1b[37m\x1b[1m' : '\x1b[36m\x1b[1m';
-			console.log(`${titleColor}${question}\x1b[0m`);
+			const kindLabel = detectEndpointKindLabel ? endpointKindLabel(maskedValue || currentDefault) : null;
+			lastKindLabel = kindLabel;
+			console.log(`${titleColor}${question}${kindLabel ? ` (${kindLabel})` : ''}\x1b[0m`);
 			// Single hint line: reset only when a default exists to reset to,
 			// clear only when there is a value to clear.
 			const hints = ['Enter confirm'];
@@ -350,6 +368,20 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 				process.stdin.removeListener('keypress', onKey);
 				process.stdin.pause();
 				process.stdout.write('\n');
+			};
+			// Live endpoint-kind header: when typing changes the detected kind
+			// (e.g. a Discord URL becomes recognizable), rewrite only the title
+			// line in place (5 lines above the input) — no prompt restart, so
+			// buffered/pasted keystrokes are never lost in a listener gap.
+			const maybeRedrawKindInPlace = (): boolean => {
+				if (!detectEndpointKindLabel) return false;
+				const now = endpointKindLabel(maskedValue || currentDefault);
+				if (now === lastKindLabel) return false;
+				lastKindLabel = now;
+				const titleColor = allowSaveAction ? '\x1b[37m\x1b[1m' : '\x1b[36m\x1b[1m';
+				const col = 2 + maskedValue.length;
+				process.stdout.write(`\x1b[5A\r\x1b[2K${titleColor}${question}${now ? ` (${now})` : ''}\x1b[0m\r\x1b[5B\x1b[${col}C`);
+				return true;
 			};
 			const onKey = (str: string, key: any) => {
 				if (!key) return;
@@ -416,11 +448,13 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 				if ((key.name === 'backspace' || key.name === 'delete') && maskedValue.length > 0) {
 					maskedValue = maskedValue.slice(0, -1);
 					process.stdout.write('\b \b');
+					if (maybeRedrawKindInPlace()) return;
 					return;
 				}
 				if (str && str.length === 1 && !key.ctrl && !key.meta && str >= ' ') {
 					maskedValue += str;
 					process.stdout.write(revealed ? str : '•');
+					maybeRedrawKindInPlace();
 				}
 			};
 			if (process.stdin.isTTY) process.stdin.setRawMode(true);
@@ -748,9 +782,36 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	const sinkCategorySet = (varName: string, configured?: readonly string[]): Set<string> => new Set<string>(parseLogCategories(existingVars[varName]) ?? configured ?? globalCategories ?? [...LOG_CATEGORIES]);
 	let consoleCategoriesEnabled = sinkCategorySet('CDDS_LOG_CONSOLE_CATEGORIES', initialConfig?.logConsoleCategories);
 	let fileCategoriesEnabled = sinkCategorySet('CDDS_LOG_FILE_CATEGORIES', initialConfig?.logFileCategories);
-	let endpointCategoriesEnabled = sinkCategorySet('CDDS_LOG_ENDPOINT_CATEGORIES', initialConfig?.logEndpointCategories);
 	let discordUsername = existingVars['CDDS_DISCORD_USERNAME'] || initialConfig?.discordUsername || 'Cloudflare DDNS';
 	let discordMessageFormat = existingVars['CDDS_DISCORD_MESSAGE_FORMAT'] || initialConfig?.discordMessageFormat || '[{timestamp}] **[{level}]** {message}';
+
+	// Log endpoints (1..N). The primary uses the legacy unsuffixed variables;
+	// additional ones are indexed (CDDS_LOG_ENDPOINT_2, _3, ...).
+	type WizardEndpoint = { url: string; categories: Set<string>; discordUsername: string; discordMessageFormat: string };
+	const buildInitialEndpoints = (): WizardEndpoint[] => {
+		const configured = initialConfig?.logEndpoints ?? [];
+		const indexed = Object.keys(existingVars)
+			.map((k) => /^CDDS_LOG_ENDPOINT_(\d+)$/.exec(k)?.[1])
+			.filter((v): v is string => Boolean(v))
+			.map(Number);
+		const total = Math.max(configured.length, ...indexed, logEndpoint !== 'false' ? 1 : 0);
+		if (total === 0) {
+			return [{ url: '', categories: sinkCategorySet('CDDS_LOG_ENDPOINT_CATEGORIES', initialConfig?.logEndpointCategories), discordUsername, discordMessageFormat }];
+		}
+		const list: WizardEndpoint[] = [];
+		for (let n = 1; n <= total; n++) {
+			const cfg = configured[n - 1];
+			const catVar = n === 1 ? 'CDDS_LOG_ENDPOINT_CATEGORIES' : `CDDS_LOG_ENDPOINT_${n}_CATEGORIES`;
+			list.push({
+				url: n === 1 ? (logEndpoint === 'false' ? '' : logEndpoint) : existingVars[`CDDS_LOG_ENDPOINT_${n}`] || cfg?.url || '',
+				categories: sinkCategorySet(catVar, cfg?.categories),
+				discordUsername: n === 1 ? discordUsername : existingVars[`CDDS_LOG_ENDPOINT_${n}_DISCORD_USERNAME`] || cfg?.discordUsername || 'Cloudflare DDNS',
+				discordMessageFormat: n === 1 ? discordMessageFormat : existingVars[`CDDS_LOG_ENDPOINT_${n}_DISCORD_MESSAGE_FORMAT`] || cfg?.discordMessageFormat || '[{timestamp}] **[{level}]** {message}',
+			});
+		}
+		return list;
+	};
+	let endpointsState: WizardEndpoint[] = buildInitialEndpoints();
 
 	let systemdMode = existingVars['CDDS_SYSTEMD_MODE'] || process.env.CDDS_SYSTEMD_MODE || 'false';
 	let logFormat = existingVars['CDDS_LOG_FORMAT'] || initialConfig?.logFormat || 'text';
@@ -772,16 +833,19 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	const CATEGORY_LABELS: Record<string, string> = { startup: 'Startup', scheduled: 'Scheduled checks', ip_lookup: 'IP lookup', ip_change: 'IP address changes', zone_discovery: 'Zone discovery', dns_records: 'DNS records listing', dns_updates: 'DNS updates', duplicates: 'Duplicate cleanup', verification: 'Propagation verification', errors: 'Errors' };
 
 	// Toggle list for one sink's categories. "Done" stays first (above the
-	// toggles) so finishing the list is always one Enter from the top.
-	const promptCategoryToggles = async (title: string, current: Set<string>): Promise<Set<string>> => {
+	// toggles) so finishing the list is always one Enter from the top. When
+	// cloneFrom is given (additional log endpoints), a "Use from previous"
+	// item sits right under Done and copies that endpoint's category set.
+	const promptCategoryToggles = async (title: string, current: Set<string>, cloneFrom?: Set<string>): Promise<Set<string>> => {
 		let enabled = new Set(current);
 		let cursor = 0;
+		const offset = cloneFrom ? 2 : 1;
 		for (;;) {
-			const options: Array<{ label: string; value: string; dim?: boolean }> = [{ label: 'Done', value: '__done' }, ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c, dim: !enabled.has(c) }))];
+			const options: Array<{ label: string; value: string; dim?: boolean }> = [{ label: 'Done', value: '__done' }, ...(cloneFrom ? [{ label: 'Use from previous', value: '__clone_prev__' }] : []), ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c, dim: !enabled.has(c) }))];
 			const refreshLabels = () => {
 				LOG_CATEGORIES.forEach((c, i) => {
-					options[i + 1].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
-					options[i + 1].dim = !enabled.has(c);
+					options[i + offset].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
+					options[i + offset].dim = !enabled.has(c);
 				});
 			};
 			let choice: string;
@@ -816,9 +880,15 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 				throw e;
 			}
 			if (choice === '__done') break;
+			if (choice === '__clone_prev__' && cloneFrom) {
+				// Copy the previous endpoint's categories; toggles stay available for tweaks.
+				enabled = new Set(cloneFrom);
+				cursor = 1;
+				continue;
+			}
 			if (enabled.has(choice)) enabled.delete(choice);
 			else enabled.add(choice);
-			cursor = LOG_CATEGORIES.indexOf(choice as (typeof LOG_CATEGORIES)[number]) + 1;
+			cursor = LOG_CATEGORIES.indexOf(choice as (typeof LOG_CATEGORIES)[number]) + offset;
 		}
 		return enabled;
 	};
@@ -1001,40 +1071,51 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			},
 		},
 		{
+			// Endpoints are one composite step: URL + categories (+ Discord
+			// options) per endpoint, looping while the user adds more. A
+			// Ctrl+Arrow jump out of any sub-prompt commits the whole
+			// endpoints state (JSON) via commitNav below.
 			condition: () => masterLogs === 'true',
 			action: async () => {
-				logEndpoint = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', logEndpoint === 'false' ? '' : logEndpoint, true, true);
-				if (!logEndpoint) logEndpoint = 'false';
+				try {
+					for (let idx = 0; ; idx++) {
+						const ep = endpointsState[idx] ?? (endpointsState[idx] = { url: '', categories: sinkCategorySet('CDDS_LOG_ENDPOINT_CATEGORIES'), discordUsername: 'Cloudflare DDNS', discordMessageFormat: '[{timestamp}] **[{level}]** {message}' });
+						ep.url = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', ep.url, true, true, true);
+						if (!ep.url) {
+							if (idx === 0) endpointsState = [];
+							else endpointsState.length = idx;
+							break;
+						}
+						const kindLabel = endpointKindLabel(ep.url);
+						ep.categories = await promptCategoryToggles(`Endpoint ${idx + 1}${kindLabel ? ` (${kindLabel})` : ''} log categories`, ep.categories, idx > 0 ? endpointsState[idx - 1].categories : undefined);
+						if (ep.url.includes('discord.com/api/webhooks')) {
+							ep.discordUsername = await textPrompt('Discord bot username:', ep.discordUsername, true);
+							ep.discordMessageFormat = await textPrompt('Discord message format (variables: {level}, {tag}, {timestamp}, {message}):', ep.discordMessageFormat, true);
+						}
+						const more = await selectPrompt(
+							'Add another log endpoint?',
+							[
+								{ label: 'Yes, add another endpoint', value: 'yes' },
+								{ label: 'No, done', value: 'no' },
+							],
+							1,
+							true,
+						);
+						if (more !== 'yes') break;
+					}
+				} catch (e: any) {
+					if (e.message === 'BACK' || e.message === 'FORWARD') throw navError(e.message, JSON.stringify(endpointsState.map((ep) => ({ ...ep, categories: [...ep.categories] }))));
+					throw e;
+				}
 			},
 			commitNav: (v) => {
-				logEndpoint = v || 'false';
+				try {
+					const parsed = JSON.parse(v);
+					if (Array.isArray(parsed)) endpointsState = parsed.map((ep: any) => ({ url: ep.url ?? '', categories: new Set(ep.categories ?? []), discordUsername: ep.discordUsername ?? 'Cloudflare DDNS', discordMessageFormat: ep.discordMessageFormat ?? '[{timestamp}] **[{level}]** {message}' }));
+				} catch {}
 			},
-		},
-		{
-			condition: () => masterLogs === 'true' && logEndpoint !== 'false',
-			action: async () => {
-				endpointCategoriesEnabled = await promptCategoryToggles('Endpoint log categories', endpointCategoriesEnabled);
-			},
-			commitNav: (v) => {
-				endpointCategoriesEnabled = new Set(v ? v.split(',').filter(Boolean) : []);
-			},
-		},
-		{
-			condition: () => masterLogs === 'true' && logEndpoint !== 'false' && logEndpoint.includes('discord.com/api/webhooks'),
-			action: async () => {
-				discordUsername = await textPrompt('Discord bot username:', discordUsername, true);
-			},
-			commitNav: (v) => {
-				discordUsername = v;
-			},
-		},
-		{
-			condition: () => masterLogs === 'true' && logEndpoint !== 'false' && logEndpoint.includes('discord.com/api/webhooks'),
-			action: async () => {
-				discordMessageFormat = await textPrompt('Discord message format (variables: {level}, {tag}, {timestamp}, {message}):', discordMessageFormat, true);
-			},
-			commitNav: (v) => {
-				discordMessageFormat = v;
+			onSkip: () => {
+				endpointsState = [];
 			},
 		},
 		{
@@ -1174,21 +1255,25 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		};
 		writeSinkCategories('CDDS_LOG_CONSOLE_CATEGORIES', consoleCategoriesEnabled, logConsole === 'true');
 		writeSinkCategories('CDDS_LOG_FILE_CATEGORIES', fileCategoriesEnabled, logFile !== 'false');
-		writeSinkCategories('CDDS_LOG_ENDPOINT_CATEGORIES', endpointCategoriesEnabled, logEndpoint !== 'false');
-	}
-	if (logEndpoint !== 'false') {
-		existingVars['CDDS_LOG_ENDPOINT'] = logEndpoint;
-		if (logEndpoint.includes('discord.com/api/webhooks')) {
-			existingVars['CDDS_DISCORD_USERNAME'] = discordUsername;
-			existingVars['CDDS_DISCORD_MESSAGE_FORMAT'] = discordMessageFormat;
-		} else {
-			delete existingVars['CDDS_DISCORD_USERNAME'];
-			delete existingVars['CDDS_DISCORD_MESSAGE_FORMAT'];
+		// Log endpoints: the primary uses the legacy unsuffixed variables,
+		// additional endpoints are indexed (CDDS_LOG_ENDPOINT_2, _3, ...).
+		// Stale endpoint keys are cleared first so dropped endpoints stay
+		// dropped. Batch-seconds variables are env-only and left untouched.
+		const endpointUrls = endpointsState.map((ep) => ({ ...ep, url: ep.url.trim() })).filter((ep) => ep.url);
+		for (const key of Object.keys(existingVars)) {
+			if (/^CDDS_LOG_ENDPOINT(_\d+)?(_CATEGORIES|_DISCORD_USERNAME|_DISCORD_MESSAGE_FORMAT)?$/.test(key)) delete existingVars[key];
 		}
-	} else {
-		delete existingVars['CDDS_LOG_ENDPOINT'];
 		delete existingVars['CDDS_DISCORD_USERNAME'];
 		delete existingVars['CDDS_DISCORD_MESSAGE_FORMAT'];
+		endpointUrls.forEach((ep, i) => {
+			const suffix = i === 0 ? '' : `_${i + 1}`;
+			existingVars[`CDDS_LOG_ENDPOINT${suffix}`] = ep.url;
+			writeSinkCategories(`CDDS_LOG_ENDPOINT${suffix}_CATEGORIES`, ep.categories, true);
+			if (ep.url.includes('discord.com/api/webhooks')) {
+				existingVars[suffix ? `CDDS_LOG_ENDPOINT_${i + 1}_DISCORD_USERNAME` : 'CDDS_DISCORD_USERNAME'] = ep.discordUsername;
+				existingVars[suffix ? `CDDS_LOG_ENDPOINT_${i + 1}_DISCORD_MESSAGE_FORMAT` : 'CDDS_DISCORD_MESSAGE_FORMAT'] = ep.discordMessageFormat;
+			}
+		});
 	}
 
 	existingVars['CDDS_SYSTEMD_MODE'] = systemdMode;
@@ -2256,21 +2341,32 @@ const notifyUpdateApplied = async (kind: 'npm' | 'git', fromLabel: string, toLab
 		const key = `${kind}:${toLabel}`;
 		if (readLastNotifiedUpdate() === key) return;
 		const cfg = await parseEnv().catch(() => null);
-		const endpoint = cfg?.logEndpoint;
-		if (!cfg || !endpoint || endpoint === 'false') return;
+		if (!cfg) return;
+		const endpoints = cfg.logEndpoints?.length ? cfg.logEndpoints : typeof cfg.logEndpoint === 'string' && cfg.logEndpoint ? [{ url: cfg.logEndpoint, batchSeconds: cfg.endpointBatchSeconds, discordUsername: cfg.discordUsername, discordMessageFormat: cfg.discordMessageFormat }] : [];
+		if (endpoints.length === 0) return;
 		// Respect the master logging switch: any sink on means logging is enabled.
-		if (!cfg.logConsole && !cfg.logFile && !cfg.logEndpoint) return;
+		if (!cfg.logConsole && !cfg.logFile && endpoints.length === 0) return;
 		const message = kind === 'npm' ? `CDDS successfully updated: v${fromLabel} → v${toLabel} (via npm).` : `CDDS successfully updated to dev build ${fromLabel} → ${toLabel} (via git).`;
-		const { payload } = buildEndpointPayload(endpoint, { level: 'info', tag: 'SYSTEM', timestamp: formatTimestamp(), message }, { discordUsername: cfg.discordUsername, discordMessageFormat: cfg.discordMessageFormat });
-		const ac = new AbortController();
-		const timer = setTimeout(() => ac.abort(), 8000);
-		const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ac.signal }).finally(() => clearTimeout(timer));
-		if (!res.ok) {
-			console.log(`\x1b[93mWarning: update notification endpoint returned HTTP ${res.status} (notification not marked as sent).\x1b[0m`);
-			return;
+		// Send to every configured endpoint; the marker is recorded once the
+		// primary endpoint accepts the notification.
+		let primaryDelivered = false;
+		for (let i = 0; i < endpoints.length; i++) {
+			const ep = endpoints[i];
+			const { payload } = buildEndpointPayload(ep.url, { level: 'info', tag: 'SYSTEM', timestamp: formatTimestamp(), message }, { discordUsername: ep.discordUsername ?? cfg.discordUsername, discordMessageFormat: ep.discordMessageFormat ?? cfg.discordMessageFormat });
+			try {
+				const ac = new AbortController();
+				const timer = setTimeout(() => ac.abort(), 8000);
+				const res = await fetch(ep.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ac.signal }).finally(() => clearTimeout(timer));
+				if (!res.ok) console.log(`\x1b[93mWarning: update notification endpoint returned HTTP ${res.status} (notification not marked as sent).\x1b[0m`);
+				else if (i === 0) primaryDelivered = true;
+			} catch (e: any) {
+				console.log(`\x1b[93mWarning: failed to send update notification: ${e?.message ?? e}\x1b[0m`);
+			}
 		}
-		writeLastNotifiedUpdate(key);
-		console.log(`\x1b[32mUpdate notification sent to your endpoint.\x1b[0m`);
+		if (primaryDelivered) {
+			writeLastNotifiedUpdate(key);
+			console.log(`\x1b[32mUpdate notification sent to your endpoint${endpoints.length > 1 ? 's' : ''}.\x1b[0m`);
+		}
 	} catch (e: any) {
 		console.log(`\x1b[93mWarning: failed to send update notification: ${e?.message ?? e}\x1b[0m`);
 	}
@@ -2571,7 +2667,8 @@ export function maskSecretValue(value: string): string {
 }
 
 export function isSecretConfigKey(key: string): boolean {
-	return SECRET_CONFIG_KEYS.has(key.toUpperCase());
+	const k = key.toUpperCase();
+	return SECRET_CONFIG_KEYS.has(k) || /^CDDS_LOG_ENDPOINT_\d+$/.test(k);
 }
 
 /** Parse KEY=VALUE pairs for `cdds config set`. Throws on malformed input. */
@@ -2929,24 +3026,27 @@ const runConfigPreview = async (): Promise<void> => {
 	for (const [k, v] of entries.vars) console.log(`${k}=${isSecretConfigKey(k) ? maskSecretValue(v) : v}`);
 };
 
-/** Menu view: send a test payload to the configured log endpoint (Discord/Slack/Telegram/generic). */
+/** Menu view: send a test payload to every configured log endpoint (Discord/Slack/Telegram/generic). */
 const runTestNotification = async (cfg: CloudflareConfig): Promise<void> => {
-	const endpoint = typeof cfg.logEndpoint === 'string' ? cfg.logEndpoint : '';
-	if (!endpoint) {
+	const endpoints = cfg.logEndpoints?.length ? cfg.logEndpoints : typeof cfg.logEndpoint === 'string' && cfg.logEndpoint ? [{ url: cfg.logEndpoint, batchSeconds: cfg.endpointBatchSeconds, discordUsername: cfg.discordUsername, discordMessageFormat: cfg.discordMessageFormat }] : [];
+	if (endpoints.length === 0) {
 		console.log('\x1b[31mNo log endpoint configured (CDDS_LOG_ENDPOINT). Set one in the wizard first.\x1b[0m');
 		return;
 	}
-	const { kind, payload } = buildEndpointPayload(endpoint, { level: 'info', tag: 'SYSTEM', timestamp: formatTimestamp(), message: 'CDDS test notification — your log endpoint is working.' }, { discordUsername: cfg.discordUsername, discordMessageFormat: cfg.discordMessageFormat });
-	console.log(`Sending test notification via ${kind} endpoint...`);
-	try {
-		const ac = new AbortController();
-		const timer = setTimeout(() => ac.abort(), 8000);
-		const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ac.signal }).finally(() => clearTimeout(timer));
-		const body = await res.text().catch(() => '');
-		if (res.ok) console.log(`\x1b[32m✓ Test notification delivered (HTTP ${res.status}).\x1b[0m`);
-		else console.log(`\x1b[31m✗ Endpoint returned HTTP ${res.status}${body ? `: ${body.slice(0, 300)}` : ''}\x1b[0m`);
-	} catch (e: any) {
-		console.log(`\x1b[31m✗ Failed to send test notification: ${e.message}\x1b[0m`);
+	for (let i = 0; i < endpoints.length; i++) {
+		const ep = endpoints[i];
+		const { kind, payload } = buildEndpointPayload(ep.url, { level: 'info', tag: 'SYSTEM', timestamp: formatTimestamp(), message: 'CDDS test notification — your log endpoint is working.' }, { discordUsername: ep.discordUsername ?? cfg.discordUsername, discordMessageFormat: ep.discordMessageFormat ?? cfg.discordMessageFormat });
+		console.log(`Sending test notification via ${kind} endpoint${endpoints.length > 1 ? ` #${i + 1}` : ''}...`);
+		try {
+			const ac = new AbortController();
+			const timer = setTimeout(() => ac.abort(), 8000);
+			const res = await fetch(ep.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ac.signal }).finally(() => clearTimeout(timer));
+			const body = await res.text().catch(() => '');
+			if (res.ok) console.log(`\x1b[32m✓ Test notification delivered (HTTP ${res.status}).\x1b[0m`);
+			else console.log(`\x1b[31m✗ Endpoint returned HTTP ${res.status}${body ? `: ${body.slice(0, 300)}` : ''}\x1b[0m`);
+		} catch (e: any) {
+			console.log(`\x1b[31m✗ Failed to send test notification: ${e.message}\x1b[0m`);
+		}
 	}
 };
 
