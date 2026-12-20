@@ -2367,7 +2367,7 @@ const systemdUnitExists = (): boolean => {
 };
 
 /** `cdds logs [-f|--follow] [-n lines] [--systemd|--file path]` — show daemon logs from file or journal. */
-const runLogs = async (args: string[]): Promise<number> => {
+const runLogs = async (args: string[], opts?: { stopOnSigint?: boolean }): Promise<number> => {
 	const follow = args.includes('-f') || args.includes('--follow');
 	const nIdx = args.findIndex((a) => a === '-n' || a === '--lines');
 	const parsedN = nIdx !== -1 ? parseInt(args[nIdx + 1], 10) : 50;
@@ -2383,11 +2383,21 @@ const runLogs = async (args: string[]): Promise<number> => {
 		if (follow) journalArgs.push('-f');
 		return await new Promise<number>((resolvePromise) => {
 			const child = spawn('journalctl', journalArgs, { stdio: 'inherit' });
+			const onSigint = () => {
+				try {
+					child.kill('SIGINT');
+				} catch {}
+			};
+			if (opts?.stopOnSigint) process.once('SIGINT', onSigint);
 			child.on('error', (e) => {
 				console.error(`Failed to run journalctl: ${e.message}`);
+				process.removeListener('SIGINT', onSigint);
 				resolvePromise(1);
 			});
-			child.on('exit', (code) => resolvePromise(code ?? 0));
+			child.on('exit', (code) => {
+				process.removeListener('SIGINT', onSigint);
+				resolvePromise(code ?? 0);
+			});
 		});
 	}
 
@@ -2423,15 +2433,60 @@ const runLogs = async (args: string[]): Promise<number> => {
 	let offset = printTail(0);
 	if (follow) {
 		console.log(`\x1b[90m--- following ${filePath} (Ctrl+C to stop) ---\x1b[0m`);
-		setInterval(() => {
+		const tick = () => {
 			try {
 				const currentSize = statSync(filePath).size;
 				if (currentSize < offset) offset = 0; // truncated/rotated
 				if (currentSize > offset) offset = printTail(offset);
 			} catch {}
-		}, 500);
+		};
+		if (opts?.stopOnSigint) {
+			// Menu real-time view: Ctrl+C stops following and returns to the menu
+			// instead of terminating the whole CLI.
+			return await new Promise<number>((resolvePromise) => {
+				const timer = setInterval(tick, 500);
+				process.once('SIGINT', () => {
+					clearInterval(timer);
+					resolvePromise(0);
+				});
+			});
+		}
+		setInterval(tick, 500);
 	}
 	return 0;
+};
+
+/** Menu view: truncate the daemon log file after explicit confirmation. */
+const runWipeLogs = async (): Promise<void> => {
+	let filePath: string;
+	try {
+		const cfg = getConfig();
+		if (!cfg.logFile) {
+			console.log('File logging is not enabled (CDDS_LOG_FILE), so there is no log file to wipe. Journal logs are managed by systemd itself.');
+			return;
+		}
+		filePath = typeof cfg.logFile === 'string' ? resolve(getLogDir(), cfg.logFile) : resolve(getLogDir(), 'cdds.log');
+	} catch {
+		filePath = resolve(getLogDir(), 'cdds.log');
+	}
+	if (!existsSync(filePath)) {
+		console.log(`No log file found at ${filePath} — nothing to wipe.`);
+		return;
+	}
+	const confirm = await selectPrompt(
+		`Wipe all logs in ${filePath}? This cannot be undone.`,
+		[
+			{ label: 'No, keep logs', value: 'no' },
+			{ label: 'Yes, wipe logs', value: 'yes' },
+		],
+		0,
+	);
+	if (confirm !== 'yes') {
+		console.log('Wipe cancelled. Logs kept.');
+		return;
+	}
+	await fsPromises.truncate(filePath, 0);
+	console.log(`\x1b[32m✓ Log file wiped: ${filePath}\x1b[0m`);
 };
 
 /** Menu view: print the effective config file with secrets masked. */
@@ -2774,7 +2829,7 @@ Global options (may be placed before or after the command):
 
 		if (view === 'menu') {
 			const hasEndpoint = !!(existingConfig?.logEndpoint && existingConfig.logEndpoint !== 'false');
-			const menuItems = [{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' }, ...(existingConfig ? [{ label: 'View current configuration', value: 'config-view' }] : []), { label: 'Check configuration', value: 'check' }, { label: 'Show logs', value: 'logs' }, ...(hasEndpoint ? [{ label: 'Send test notification', value: 'test-notify' }] : []), { label: 'Manage Daemon (built-in)', value: 'daemon' }, ...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []), ...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []), { label: 'Check for updates', value: 'update' }, { label: 'Exit', value: 'exit' }];
+			const menuItems = [{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' }, ...(existingConfig ? [{ label: 'View current configuration', value: 'config-view' }] : []), { label: 'Check configuration', value: 'check' }, { label: 'Logs', value: 'logs' }, ...(hasEndpoint ? [{ label: 'Send test notification', value: 'test-notify' }] : []), { label: 'Manage Daemon (built-in)', value: 'daemon' }, ...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []), ...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []), { label: 'Check for updates', value: 'update' }, { label: 'Exit', value: 'exit' }];
 
 			let configPathStr = '';
 			const isCustomEnv = !!process.env.CDDS_ENV_PATH;
@@ -2853,12 +2908,34 @@ Global options (may be placed before or after the command):
 			await pressEnterToReturn();
 			view = 'menu';
 		} else if (view === 'logs') {
-			try {
-				await runLogs([]);
-			} catch (e: any) {
-				console.error(`Failed to show logs: ${e.message}`);
+			const sub = await selectPrompt('--- LOGS ---', [
+				{ label: 'Show logs', value: 'show' },
+				{ label: 'Show logs (real time)', value: 'follow' },
+				{ label: 'Wipe logs', value: 'wipe' },
+				{ label: 'Go Back', value: 'back' },
+			]);
+			if (sub === 'show') {
+				try {
+					await runLogs([]);
+				} catch (e: any) {
+					console.error(`Failed to show logs: ${e.message}`);
+				}
+				await pressEnterToReturn();
+			} else if (sub === 'follow') {
+				try {
+					await runLogs(['-f'], { stopOnSigint: true });
+				} catch (e: any) {
+					console.error(`Failed to show logs: ${e.message}`);
+				}
+				await pressEnterToReturn();
+			} else if (sub === 'wipe') {
+				try {
+					await runWipeLogs();
+				} catch (e: any) {
+					console.error(`Failed to wipe logs: ${e.message}`);
+				}
+				await pressEnterToReturn();
 			}
-			await pressEnterToReturn();
 			view = 'menu';
 		} else if (view === 'test-notify') {
 			if (existingConfig) await runTestNotification(existingConfig);
