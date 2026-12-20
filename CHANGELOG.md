@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Log rotation limit is counted in entries**: The wizard label and docs now say "entries" instead of "lines" for `CDDS_LOG_MAX_LINES` — the limit always counted log records (in JSON format one entry is one line; in text format a multi-line message is one entry). The variable name is unchanged for compatibility.
+
 ---
 
 ## [1.25.0] - 2026-12-20

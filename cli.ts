@@ -1156,7 +1156,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		},
 		{
 			action: async () => {
-				logMaxLines = await textPrompt('Max log lines (before rotation):', logMaxLines, true);
+				logMaxLines = await textPrompt('Max log entries kept in the log file:', logMaxLines, true);
 			},
 			commitNav: (v) => {
 				logMaxLines = v;

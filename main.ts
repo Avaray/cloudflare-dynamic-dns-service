@@ -1057,7 +1057,7 @@ export async function startDaemon() {
       lineBuffer.push(fileOut);
       linesSinceRewrite++;
       const lineToAppend = fileOut;
-      // Rewrite from the in-memory buffer only periodically (every 100 lines at
+      // Rewrite from the in-memory buffer only periodically (every 100 entries at
       // the cap) instead of re-reading the whole file synchronously.
       const rewriteSnapshot = lineBuffer.length >= config.logMaxLines && linesSinceRewrite > 100 ? lineBuffer.toArray().join("\n") + "\n" : null;
       if (rewriteSnapshot !== null) linesSinceRewrite = 0;

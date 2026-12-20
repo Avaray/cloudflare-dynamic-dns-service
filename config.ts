@@ -272,7 +272,7 @@ export function isCddsProcess(pid: number): boolean {
   return pidAlive(pid) && pidLooksLikeCdds(readProcessCmdline(pid));
 }
 
-/** Bounded in-memory tail of log lines, used for non-blocking log rotation. */
+/** Bounded in-memory tail of log entries (one push per record), used for non-blocking log rotation. */
 export class LineBuffer {
   private lines: string[] = [];
   constructor(private maxLines: number) {}
