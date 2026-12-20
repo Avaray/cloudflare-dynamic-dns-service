@@ -21,6 +21,7 @@ If your [ISP](https://en.wikipedia.org/wiki/Internet_service_provider) frequentl
   - Auto-discovers Cloudflare Zone IDs.
   - Auto-detects your API credential type (Global Key vs Scoped Token).
   - Multi-target support (update multiple subdomains at once).
+- **Verified in-place upgrades:** `cdds upgrade` installs the newest release and verifies the installed binary really reports it before restarting anything; with `--dev` it tracks the latest git commit instead (works for source checkouts and global installs).
 
 ## 📋 Requirements
 
@@ -68,7 +69,7 @@ When you run `cdds`, you will be greeted by an interactive menu with the followi
 8. **Check for updates**
 9. **Exit**
 
-Wizard keyboard shortcuts: `↑`/`↓` navigate, `Enter` or `Space` select/toggle (in log category lists, switched-off categories are dimmed and **Done** is always the first item), `Ctrl+←`/`Ctrl+→` jump between fields (the field being left is saved as if you pressed `Enter`), `Ctrl+R` resets the current field to its default value, `Ctrl+D` clears a text field, `Ctrl+H` reveals/hides masked secrets (API key, endpoint URL), and `Ctrl+S` saves and returns to the main menu immediately.
+Wizard keyboard shortcuts: `↑`/`↓` navigate, `Enter` or `Space` select/toggle (in log category lists, switched-off categories are dimmed, **Done** is always the first item, and `Ctrl+T` toggles all categories at once), `Ctrl+←`/`Ctrl+→` jump between fields (the field being left is saved as if you pressed `Enter`), `Ctrl+R` resets the current field to its default value, `Ctrl+D` clears a text field, `Ctrl+H` reveals/hides masked secrets (API key, endpoint URL), and `Ctrl+S` saves and returns to the main menu immediately. If the saved configuration is invalid, `Enter` reopens the wizard to fix the values and `ESC` returns to the main menu.
 
 ### Commands
 
@@ -80,11 +81,11 @@ Wizard keyboard shortcuts: `↑`/`↓` navigate, `Enter` or `Space` select/toggl
 | `cdds start --allow-multiple` | Run even if another CDDS instance is already running (single-instance lock is on by default)        |
 | `cdds daemon`                 | Run the DDNS updater in the **background** (detached process)                                       |
 | `cdds stop`                   | Stop the background daemon                                                                          |
-| `cdds status`                 | Show daemon (incl. its config file path) and installed-service status (`--json` supported)          |
+| `cdds status`                 | Show daemon (incl. its config file path and running version, flagging restart-required when outdated) and installed-service status (`--json` supported) |
 | `cdds check`                  | Validate configuration and probe credentials, zones and IP (`--json` supported, exit 1 on failure)  |
 | `cdds logs`                   | Show daemon logs (`-f` follow, `-n <lines>`, `--systemd`, `--file <path>`)                          |
 | `cdds config`                 | Scriptable config access: `list` / `get` / `set` / `unset` (secrets masked unless `--show-secrets`) |
-| `cdds upgrade`                | Check for updates and optionally run an in-place upgrade                                            |
+| `cdds upgrade`                | Check for updates and optionally run a verified in-place upgrade (with `--dev`: track the latest git commit instead of npm releases) |
 | `cdds version`                | Print the current version (aliases: `--version`, `-v`)                                              |
 | `cdds help`                   | Show help message (aliases: `--help`, `-h`)                                                         |
 
@@ -118,7 +119,7 @@ CDDS relies on environment variables for configuration. You can provide these by
 | **`CDDS_CHECK_INTERVAL`**           | Check interval in minutes (default `5`).                                                                                                                                                                                                                                                                   |
 | **`CDDS_IP_TYPE`**                  | IP type to update: `ipv4`, `ipv6`, or `both` for dual-stack (default `ipv4`).                                                                                                                                                                                                                              |
 | **`CDDS_LOG_LEVEL`**                | _(legacy)_ Former verbosity setting. No longer shown in the wizard; on read it only seeds default categories (`ip_only` -> only `ip_change`, `warn`/`error` -> only `errors`). `CDDS_LOG_ENDPOINT_LEVEL` works the same for the endpoint.                                                                  |
-| **`CDDS_LOG_CATEGORIES`**           | Default comma-separated enabled log categories for every output: `startup`, `ip_lookup`, `ip_change`, `zone_discovery`, `dns_records`, `dns_updates`, `duplicates`, `verification`, `errors`. Unset = all enabled; empty = none. Each output can override it (below), toggleable per output in the wizard. |
+| **`CDDS_LOG_CATEGORIES`**           | Default comma-separated enabled log categories for every output: `startup`, `scheduled`, `ip_lookup`, `ip_change`, `zone_discovery`, `dns_records`, `dns_updates`, `duplicates`, `verification`, `errors`. Unset = all enabled; empty = none. Each output can override it (below), toggleable per output in the wizard. |
 | **`CDDS_LOG_CONSOLE_CATEGORIES`**   | Categories logged to the console; unset = inherit `CDDS_LOG_CATEGORIES`. Toggleable in the wizard after enabling console output.                                                                                                                                                                           |
 | **`CDDS_LOG_FILE_CATEGORIES`**      | Categories logged to the log file; unset = inherit `CDDS_LOG_CATEGORIES`. Toggleable in the wizard after enabling file output.                                                                                                                                                                             |
 | **`CDDS_LOG_ENDPOINT_CATEGORIES`**  | Categories sent to the log endpoint; unset = inherit `CDDS_LOG_CATEGORIES`. Toggleable in the wizard after setting an endpoint URL.                                                                                                                                                                        |
