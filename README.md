@@ -59,10 +59,10 @@ cdds
 When you run `cdds`, you will be greeted by an interactive menu with the following options:
 
 1. **Run configuration wizard / Edit existing configuration** — a step-by-step wizard to input your Cloudflare credentials, target subdomains, proxy status, IP type, logging outputs with per-output category toggles, and check interval.
-2. **View current configuration** — print the active config file with secrets masked.
+2. **View current configuration** — print the active config file with secrets masked (only shown when a config exists).
 3. **Check configuration** — validate the config and probe the Cloudflare API, zones and IP (same checks as `cdds check`).
 4. **Show logs** — display recent daemon logs from the log file or systemd journal (same as `cdds logs`).
-5. **Send test notification** — send a test payload to the configured log endpoint (Discord, Slack, Telegram or generic webhook); disabled when no endpoint is configured.
+5. **Send test notification** — send a test payload to the configured log endpoint (Discord, Slack, Telegram or generic webhook); only shown when an endpoint is configured.
 6. **Manage Daemon (built-in)** — start, stop, or reload the native background process (works on all platforms without additional tools).
 7. **Manage Systemd Service** (Linux) / **Launchd Service** (macOS) / **Windows Task Scheduler** (Windows) / **PM2 Service** — install and manage the platform service; shown depending on OS and tool availability, root/Administrator may be required.
 8. **Check for updates**
