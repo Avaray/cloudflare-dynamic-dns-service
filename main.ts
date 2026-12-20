@@ -2,7 +2,7 @@ import gip from "gip";
 import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, type CloudflareConfig, type LogCategory } from "./config.ts";
+import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, buildEndpointPayload, type CloudflareConfig, type LogCategory } from "./config.ts";
 
 applyEarlyEnvArg();
 loadDotEnv();
@@ -1026,19 +1026,7 @@ export async function startDaemon() {
 
     const endpoint = config.logEndpoint;
     if (passesEndpoint && endpoint) {
-      const isDiscord = endpoint.includes("discord.com/api/webhooks");
-      let payload: any;
-
-      if (isDiscord) {
-        const msg = (config.discordMessageFormat || "**[{level}]** {message}")
-          .replace(/{level}/gi, level.toUpperCase())
-          .replace(/{tag}/gi, tag)
-          .replace(/{timestamp}/gi, ts)
-          .replace(/{message}/gi, cleanMsg);
-        payload = { username: config.discordUsername || "Cloudflare DDNS", content: msg };
-      } else {
-        payload = { timestamp: ts, level: level.toUpperCase(), tag, message: cleanMsg };
-      }
+      const { payload } = buildEndpointPayload(endpoint, { level, tag, timestamp: ts, message: cleanMsg }, { discordUsername: config.discordUsername, discordMessageFormat: config.discordMessageFormat });
 
       const epController = new AbortController();
       const epTimer = setTimeout(() => epController.abort(), 5000);

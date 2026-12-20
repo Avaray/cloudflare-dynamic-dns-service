@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories, buildEndpointPayload, detectEndpointKind } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -185,6 +185,31 @@ describe("log categories", () => {
     expect(LOG_CATEGORIES).toContain("verification");
     const bad = buildConfig({ ...validEnv, CDDS_LOG_CATEGORIES: "bogus_cat" });
     expect(() => validateConfig(bad)).toThrow("Unknown log categories");
+  });
+});
+
+describe("endpoint payloads (Discord/Slack/Telegram/generic)", () => {
+  const msg = { level: "info", tag: "SYSTEM", timestamp: "20260101-000000-000", message: "hello" };
+  test("detects endpoint kinds by URL", () => {
+    expect(detectEndpointKind("https://discord.com/api/webhooks/1/abc")).toBe("discord");
+    expect(detectEndpointKind("https://hooks.slack.com/services/T000/B000/XXXX")).toBe("slack");
+    expect(detectEndpointKind("https://api.telegram.org/bot123:ABC/sendMessage?chat_id=42")).toBe("telegram");
+    expect(detectEndpointKind("https://example.com/hook")).toBe("generic");
+  });
+  test("discord payload applies the message format", () => {
+    const { kind, payload } = buildEndpointPayload("https://discord.com/api/webhooks/1/abc", msg, { discordUsername: "CDDS", discordMessageFormat: "[{level}] {message}" });
+    expect(kind).toBe("discord");
+    expect(payload).toEqual({ username: "CDDS", content: "[INFO] hello" });
+  });
+  test("slack payload is plain text", () => {
+    expect(buildEndpointPayload("https://hooks.slack.com/services/T000/B000/XXXX", msg).payload).toEqual({ text: "hello" });
+  });
+  test("telegram payload carries chat_id from the URL query", () => {
+    expect(buildEndpointPayload("https://api.telegram.org/bot123:ABC/sendMessage?chat_id=42", msg).payload).toEqual({ chat_id: "42", text: "hello" });
+    expect(buildEndpointPayload("https://api.telegram.org/bot123:ABC/sendMessage", msg).payload).toEqual({ text: "hello" });
+  });
+  test("generic payload keeps the structured shape", () => {
+    expect(buildEndpointPayload("https://example.com/hook", msg).payload).toEqual({ timestamp: "20260101-000000-000", level: "INFO", tag: "SYSTEM", message: "hello" });
   });
 });
 

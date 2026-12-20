@@ -58,13 +58,15 @@ cdds
 
 When you run `cdds`, you will be greeted by an interactive menu with the following options:
 
-1. **Run .env Configuration Wizard** — a step-by-step wizard to input your Cloudflare credentials, target subdomains, proxy status, IP type, and check interval.
-2. **Edit existing .env Configuration** — modify your existing setup without manually editing files.
-3. **Manage Daemon (built-in)** — start, stop, or reload the native background process (works on all platforms without additional tools).
-4. **Manage Launchd Service (macOS)** — install and manage a system LaunchDaemon that starts at boot; requires `sudo`.
-5. **Manage Windows Task Scheduler** — install and manage a scheduled task that starts at boot; requires Administrator privileges.
-6. **Manage Systemd Service** — install and manage a Systemd unit; requires `sudo`; only shown on Linux systems with Systemd.
-7. **Manage PM2 Service** — install and manage a PM2 process; only shown when `pm2` is available in `PATH`.
+1. **Run configuration wizard / Edit existing configuration** — a step-by-step wizard to input your Cloudflare credentials, target subdomains, proxy status, IP type, logging outputs with per-output category toggles, and check interval.
+2. **View current configuration** — print the active config file with secrets masked.
+3. **Check configuration** — validate the config and probe the Cloudflare API, zones and IP (same checks as `cdds check`).
+4. **Show logs** — display recent daemon logs from the log file or systemd journal (same as `cdds logs`).
+5. **Send test notification** — send a test payload to the configured log endpoint (Discord, Slack, Telegram or generic webhook); disabled when no endpoint is configured.
+6. **Manage Daemon (built-in)** — start, stop, or reload the native background process (works on all platforms without additional tools).
+7. **Manage Systemd Service** (Linux) / **Launchd Service** (macOS) / **Windows Task Scheduler** (Windows) / **PM2 Service** — install and manage the platform service; shown depending on OS and tool availability, root/Administrator may be required.
+8. **Check for updates**
+9. **Exit**
 
 ### Commands
 
@@ -118,6 +120,7 @@ CDDS relies on environment variables for configuration. You can provide these by
 | **`CDDS_LOG_CONSOLE_CATEGORIES`**   | Categories logged to the console; unset = inherit `CDDS_LOG_CATEGORIES`. Toggleable in the wizard after enabling console output.                                                                                                                                                                           |
 | **`CDDS_LOG_FILE_CATEGORIES`**      | Categories logged to the log file; unset = inherit `CDDS_LOG_CATEGORIES`. Toggleable in the wizard after enabling file output.                                                                                                                                                                             |
 | **`CDDS_LOG_ENDPOINT_CATEGORIES`**  | Categories sent to the log endpoint; unset = inherit `CDDS_LOG_CATEGORIES`. Toggleable in the wizard after setting an endpoint URL.                                                                                                                                                                        |
+| **`CDDS_LOG_ENDPOINT`**             | Log endpoint URL receiving POST JSON logs. Discord, Slack (`hooks.slack.com/...`) and Telegram (`api.telegram.org/bot<token>/sendMessage?chat_id=<id>`) URLs get native payloads; any other URL receives generic JSON.                                                                                     |
 | **`CDDS_LOG_FILE`**                 | Save logs to file. Accepts `true`/`false` (defaults to `cdds.log` in log directory) or a custom absolute/relative path (e.g. `/var/log/custom.log`). The target directory will be created automatically. Note: Defaults to `false` when running as a systemd service.                                      |
 | **`CDDS_LOG_FORMAT`**               | Format of the log output (`text`, `json`). Default `text`.                                                                                                                                                                                                                                                 |
 | **`CDDS_LOG_MAX_LINES`**            | Maximum number of lines to keep in the log file before older lines are removed. Default `1000`.                                                                                                                                                                                                            |

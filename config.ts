@@ -19,6 +19,40 @@ export function categoryEnabled(enabled: readonly string[] | undefined, category
   return !enabled || enabled.includes(category);
 }
 
+export type EndpointKind = "discord" | "slack" | "telegram" | "generic";
+
+/** Classify a log endpoint URL. Telegram URLs are the full sendMessage URL (chat_id may be carried as a `?chat_id=` query parameter). */
+export function detectEndpointKind(endpoint: string): EndpointKind {
+  if (endpoint.includes("discord.com/api/webhooks")) return "discord";
+  if (endpoint.includes("hooks.slack.com")) return "slack";
+  if (endpoint.includes("api.telegram.org/")) return "telegram";
+  return "generic";
+}
+
+/** Build the POST payload for a log endpoint (Discord / Slack / Telegram / generic JSON webhook). */
+export function buildEndpointPayload(endpoint: string, msg: { level: string; tag: string; timestamp: string; message: string }, opts?: { discordUsername?: string; discordMessageFormat?: string }): { kind: EndpointKind; payload: any } {
+  const kind = detectEndpointKind(endpoint);
+  if (kind === "discord") {
+    const content = (opts?.discordMessageFormat || "**[{level}]** {message}")
+      .replace(/{level}/gi, msg.level.toUpperCase())
+      .replace(/{tag}/gi, msg.tag)
+      .replace(/{timestamp}/gi, msg.timestamp)
+      .replace(/{message}/gi, msg.message);
+    return { kind, payload: { username: opts?.discordUsername || "Cloudflare DDNS", content } };
+  }
+  if (kind === "slack") {
+    return { kind, payload: { text: msg.message } };
+  }
+  if (kind === "telegram") {
+    let chatId: string | null = null;
+    try {
+      chatId = new URL(endpoint).searchParams.get("chat_id");
+    } catch {}
+    return { kind, payload: { ...(chatId ? { chat_id: chatId } : {}), text: msg.message } };
+  }
+  return { kind, payload: { timestamp: msg.timestamp, level: msg.level.toUpperCase(), tag: msg.tag, message: msg.message } };
+}
+
 export interface CloudflareConfig {
   apiKey: string;
   apiKeyType: "key" | "token";

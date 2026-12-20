@@ -13,7 +13,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, buildEndpointPayload, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -566,6 +566,11 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 
 const pausePrompt = async (ms: number = 1500) => {
 	return new Promise<void>((resolve) => setTimeout(resolve, ms));
+};
+
+/** Block until Enter so menu views showing output stay readable. */
+const pressEnterToReturn = async (): Promise<void> => {
+	await selectPrompt('Press Enter to return to main menu', [{ label: 'Return', value: 'menu' }]);
 };
 
 // Check if the current process has Windows Administrator privileges
@@ -2190,7 +2195,7 @@ interface CheckItem {
 }
 
 /** `cdds check [--json]` — validate config and probe Cloudflare credentials, zones and IP lookup. Exit 1 on any failure. */
-const runCheck = async (json: boolean): Promise<void> => {
+const runCheck = async (json: boolean): Promise<number> => {
 	const items: CheckItem[] = [];
 	const report = (name: string, ok: boolean, detail: string) => {
 		items.push({ name, ok, detail });
@@ -2244,7 +2249,7 @@ const runCheck = async (json: boolean): Promise<void> => {
 		}
 		console.log(allOk ? '\x1b[32mAll checks passed.\x1b[0m' : '\x1b[31mSome checks failed (see above).\x1b[0m');
 	}
-	process.exit(allOk ? 0 : 1);
+	return allOk ? 0 : 1;
 };
 
 const systemdUnitExists = (): boolean => {
@@ -2257,7 +2262,7 @@ const systemdUnitExists = (): boolean => {
 };
 
 /** `cdds logs [-f|--follow] [-n lines] [--systemd|--file path]` — show daemon logs from file or journal. */
-const runLogs = async (args: string[]): Promise<void> => {
+const runLogs = async (args: string[]): Promise<number> => {
 	const follow = args.includes('-f') || args.includes('--follow');
 	const nIdx = args.findIndex((a) => a === '-n' || a === '--lines');
 	const parsedN = nIdx !== -1 ? parseInt(args[nIdx + 1], 10) : 50;
@@ -2269,21 +2274,22 @@ const runLogs = async (args: string[]): Promise<void> => {
 	const useSystemd = wantSystemd || (fileIdx === -1 && !existsSync(filePath) && !isWindows && isSystemdAvailable() && systemdUnitExists());
 
 	if (useSystemd) {
-		const journalArgs = ['-u', 'cloudflare-dynamic-dns-service', '-n', String(lineCount)];
+		const journalArgs = ['-u', 'cloudflare-dynamic-dns-service', '--no-pager', '-n', String(lineCount)];
 		if (follow) journalArgs.push('-f');
-		const child = spawn('journalctl', journalArgs, { stdio: 'inherit' });
-		child.on('error', (e) => {
-			console.error(`Failed to run journalctl: ${e.message}`);
-			process.exit(1);
+		return await new Promise<number>((resolvePromise) => {
+			const child = spawn('journalctl', journalArgs, { stdio: 'inherit' });
+			child.on('error', (e) => {
+				console.error(`Failed to run journalctl: ${e.message}`);
+				resolvePromise(1);
+			});
+			child.on('exit', (code) => resolvePromise(code ?? 0));
 		});
-		child.on('exit', (code) => process.exit(code ?? 0));
-		return;
 	}
 
 	if (!existsSync(filePath)) {
 		console.error(`Log file not found: ${filePath}`);
 		console.error('The daemon may not have file logging enabled (CDDS_LOG_FILE), or runs under systemd (try: cdds logs --systemd).');
-		process.exit(1);
+		return 1;
 	}
 
 	const printTail = (fromOffset: number): number => {
@@ -2319,6 +2325,41 @@ const runLogs = async (args: string[]): Promise<void> => {
 				if (currentSize > offset) offset = printTail(offset);
 			} catch {}
 		}, 500);
+	}
+	return 0;
+};
+
+/** Menu view: print the effective config file with secrets masked. */
+const runConfigPreview = async (): Promise<void> => {
+	const envPath = getEnvPath();
+	const entries = await readConfigFileEntries(envPath);
+	console.log(`\x1b[36m\x1b[1m--- Configuration (${envPath}) ---\x1b[0m`);
+	if (!entries.exists) {
+		console.log('No config file found. Run the configuration wizard first.');
+		return;
+	}
+	if (entries.vars.size === 0) console.log('(empty)');
+	for (const [k, v] of entries.vars) console.log(`${k}=${isSecretConfigKey(k) ? maskSecretValue(v) : v}`);
+};
+
+/** Menu view: send a test payload to the configured log endpoint (Discord/Slack/Telegram/generic). */
+const runTestNotification = async (cfg: CloudflareConfig): Promise<void> => {
+	const endpoint = typeof cfg.logEndpoint === 'string' ? cfg.logEndpoint : '';
+	if (!endpoint) {
+		console.log('\x1b[31mNo log endpoint configured (CDDS_LOG_ENDPOINT). Set one in the wizard first.\x1b[0m');
+		return;
+	}
+	const { kind, payload } = buildEndpointPayload(endpoint, { level: 'info', tag: 'SYSTEM', timestamp: formatTimestamp(), message: 'CDDS test notification — your log endpoint is working.' }, { discordUsername: cfg.discordUsername, discordMessageFormat: cfg.discordMessageFormat });
+	console.log(`Sending test notification via ${kind} endpoint...`);
+	try {
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), 8000);
+		const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ac.signal }).finally(() => clearTimeout(timer));
+		const body = await res.text().catch(() => '');
+		if (res.ok) console.log(`\x1b[32m✓ Test notification delivered (HTTP ${res.status}).\x1b[0m`);
+		else console.log(`\x1b[31m✗ Endpoint returned HTTP ${res.status}${body ? `: ${body.slice(0, 300)}` : ''}\x1b[0m`);
+	} catch (e: any) {
+		console.log(`\x1b[31m✗ Failed to send test notification: ${e.message}\x1b[0m`);
 	}
 };
 
@@ -2440,10 +2481,10 @@ const main = async () => {
 		process.exit(await runConfigCommand(args.slice(1)));
 		return;
 	} else if (command === 'check') {
-		await runCheck(args.includes('--json'));
+		process.exitCode = await runCheck(args.includes('--json'));
 		return;
 	} else if (command === 'logs') {
-		await runLogs(args.slice(1));
+		process.exitCode = await runLogs(args.slice(1));
 		return;
 	} else if (command === 'status') {
 		const asJson = args.includes('--json');
@@ -2627,7 +2668,8 @@ Global options (may be placed before or after the command):
 		const isConfigValid = !!(existingConfig && !configError);
 
 		if (view === 'menu') {
-			const menuItems = [{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' }, { label: 'Manage Daemon (built-in)', value: 'daemon' }, ...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []), ...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []), { label: 'Check for updates', value: 'update' }, { label: 'Exit', value: 'exit' }];
+			const hasEndpoint = !!(existingConfig?.logEndpoint && existingConfig.logEndpoint !== 'false');
+			const menuItems = [{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' }, { label: 'View current configuration', value: 'config-view' }, { label: 'Check configuration', value: 'check' }, { label: 'Show logs', value: 'logs' }, { label: hasEndpoint ? 'Send test notification' : 'Send test notification (no endpoint configured)', value: 'test-notify', disabled: !hasEndpoint }, { label: 'Manage Daemon (built-in)', value: 'daemon' }, ...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []), ...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []), { label: 'Check for updates', value: 'update' }, { label: 'Exit', value: 'exit' }];
 
 			let configPathStr = '';
 			const isCustomEnv = !!process.env.CDDS_ENV_PATH;
@@ -2688,6 +2730,34 @@ Global options (may be placed before or after the command):
 			view = 'menu';
 		} else if (view === 'launchd') {
 			await runLaunchdManager();
+			view = 'menu';
+		} else if (view === 'config-view') {
+			try {
+				await runConfigPreview();
+			} catch (e: any) {
+				console.error(`Failed to read configuration: ${e.message}`);
+			}
+			await pressEnterToReturn();
+			view = 'menu';
+		} else if (view === 'check') {
+			try {
+				await runCheck(false);
+			} catch (e: any) {
+				console.error(`Configuration check failed: ${e.message}`);
+			}
+			await pressEnterToReturn();
+			view = 'menu';
+		} else if (view === 'logs') {
+			try {
+				await runLogs([]);
+			} catch (e: any) {
+				console.error(`Failed to show logs: ${e.message}`);
+			}
+			await pressEnterToReturn();
+			view = 'menu';
+		} else if (view === 'test-notify') {
+			if (existingConfig) await runTestNotification(existingConfig);
+			await pressEnterToReturn();
 			view = 'menu';
 		} else if (view === 'update') {
 			await checkForUpdates();
