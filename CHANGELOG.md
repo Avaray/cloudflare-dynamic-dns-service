@@ -23,10 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Wizard — post-save menu**: After a successful save the follow-up menu is now ordered **Return to main menu**, **Return to configuration**, **Install as a service**, **Run temporarily (built-in daemon)**. Jumping past the last wizard field with Ctrl+Right lands in this menu, from which Ctrl+Left silently returns to the configuration wizard (no hint advertises it).
 
+- **Log categories — `startup` split into `startup` and `scheduled`**: The `startup` category now covers only process lifecycle messages (startup banner, "Service started…", shutdown). The per-cycle separator and "Running scheduled check" lines moved to a new `scheduled` category with its own wizard toggle ("Scheduled checks"). Defaults are unaffected (all categories on); existing hand-written category lists containing `startup` but not `scheduled` will no longer emit the scheduled lines until `scheduled` is added.
+
 ### Changed
 
 - **Unified key hints**: Prompts now show a single hint line in one place, listing only currently available actions (navigation, Enter/Space select or confirm, Ctrl+←/→ field jumps, Ctrl+R reset — only with a default to reset to or a changed selection, Ctrl+D clear — only with a value to clear, Ctrl+S save). Previously wizard selects showed two hint lines at once.
 - **Default Discord message format** is now `[{timestamp}] **[{level}]** {message}` (previously `**[{level}]** {message}`); existing configurations are unaffected.
+- **Invalid configuration after save**: pressing Enter now returns to the configuration wizard to fix the values (the saved entries are prefilled), and ESC returns to the main menu.
+- **Key hints always at the top**: the single hint line now renders above the options/field in every prompt instead of below the list.
+- **Color scheme**: warnings use bright yellow, errors red, dev mode magenta, the highlighted list item bright green, wizard field names white, and key hints plus empty-field markers bright black.
 
 ---
 

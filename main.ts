@@ -879,8 +879,8 @@ class CloudflareDDNS {
       });
       if (signal?.aborted) break;
       if (this.config.logs) {
-        this.info("startup", "─".repeat(50));
-        this.info("startup", "Running scheduled check");
+        this.info("scheduled", "─".repeat(50));
+        this.info("scheduled", "Running scheduled check");
       }
       await this.performUpdate(signal);
     }
@@ -999,7 +999,7 @@ export async function startDaemon() {
     } else {
       let color = "";
       if (level === "error") color = "\x1b[31m";
-      else if (level === "warn") color = "\x1b[33m";
+      else if (level === "warn") color = "\x1b[93m";
       else if (level === "debug") color = "\x1b[90m";
       else if (tag === "IP_CHANGE") color = "\x1b[32m";
       const reset = "\x1b[0m";

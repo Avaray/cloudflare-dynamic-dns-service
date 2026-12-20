@@ -317,7 +317,8 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 
 		const render = () => {
 			process.stdout.write('\x1B[2J\x1B[0;0H');
-			console.log(`\x1b[36m\x1b[1m${question}\x1b[0m`);
+			const titleColor = allowSaveAction ? '\x1b[37m\x1b[1m' : '\x1b[36m\x1b[1m';
+			console.log(`${titleColor}${question}\x1b[0m`);
 			// Single hint line: reset only when a default exists to reset to,
 			// clear only when there is a value to clear.
 			const hints = ['Enter confirm'];
@@ -331,11 +332,11 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 			console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
 			console.log();
 			if (secret) {
-				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault ? (revealed ? currentDefault : '•••••••• (hidden)') : '(empty)'}\x1b[0m`);
+				console.log(`\x1b[90mCurrent value:\x1b[0m ${currentDefault ? `\x1b[33m${revealed ? currentDefault : '•••••••• (hidden)'}\x1b[0m` : `\x1b[90m(empty)\x1b[0m`}`);
 			} else if (currentDefault) {
 				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault}\x1b[0m`);
 			} else {
-				console.log(`\x1b[90mCurrent value: \x1b[2m(empty)\x1b[0m`);
+				console.log(`\x1b[90mCurrent value: \x1b[90m(empty)\x1b[0m`);
 			}
 			console.log();
 		};
@@ -498,15 +499,23 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 
 		const renderMenu = () => {
 			process.stdout.write('\x1B[2J\x1B[0;0H'); // Clear and move to top
-			console.log(`\x1b[36m\x1b[1m${question}\x1b[0m`);
-
+			const titleColor = allowSaveAction ? '\x1b[37m\x1b[1m' : '\x1b[36m\x1b[1m';
+			console.log(`${titleColor}${question}\x1b[0m`);
+			// Single hint line at the top: every entry only when currently available.
+			const hints = ['↑↓ navigate', 'Enter/Space select'];
+			if (allowSaveAction) {
+				if (!opts?.hideJumpHint) hints.push('Ctrl+←/→ back/next');
+				if (selectedIndex !== initialIndex) hints.push('Ctrl+R reset');
+				hints.push('Ctrl+S save');
+			}
+			console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
 			console.log();
 			items.forEach((item, index) => {
 				if (item.disabled) {
 					// Dark gray — visually unavailable but readable
 					console.log(`  \x1b[90m${item.label}\x1b[0m`);
 				} else if (index === selectedIndex) {
-					console.log(`\x1b[32m❯ ${item.label}\x1b[0m`);
+					console.log(`\x1b[92m❯ ${item.label}\x1b[0m`);
 				} else if (item.dim) {
 					// Dimmed but still selectable (e.g. a category toggled OFF).
 					console.log(`  \x1b[90m${item.label}\x1b[0m`);
@@ -514,14 +523,6 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 					console.log(`  ${item.label}`);
 				}
 			});
-			// Single hint line: every entry only when that action is currently available.
-			const hints = ['↑↓ navigate', 'Enter/Space select'];
-			if (allowSaveAction) {
-				if (!opts?.hideJumpHint) hints.push('Ctrl+←/→ back/next');
-				if (selectedIndex !== initialIndex) hints.push('Ctrl+R reset');
-				hints.push('Ctrl+S save');
-			}
-			console.log(`\n\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
 		};
 
 		const moveCursor = (direction: 1 | -1) => {
@@ -609,6 +610,49 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 
 const pausePrompt = async (ms: number = 1500) => {
 	return new Promise<void>((resolve) => setTimeout(resolve, ms));
+};
+
+/** Wait for a single Enter or ESC keypress in raw mode. Used after an invalid
+ * save: Enter = jump back into the wizard to fix values, ESC = bail to the menu. */
+const waitForEnterOrEscape = async (message: string): Promise<'enter' | 'escape'> => {
+	console.log(message);
+	if (!process.stdin.isTTY) {
+		await new Promise<void>((resolve) => {
+			process.stdin.resume();
+			const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+			rl.on('close', () => resolve());
+			rl.question('', () => {
+				rl.close();
+				resolve();
+			});
+		});
+		return 'enter';
+	}
+	return new Promise<'enter' | 'escape'>((resolve) => {
+		const cleanup = () => {
+			process.stdin.setRawMode(false);
+			process.stdin.removeListener('keypress', onKey);
+			process.stdin.pause();
+			process.stdout.write('\n');
+		};
+		const onKey = (_str: string, key: any) => {
+			if (!key) return;
+			if (key.name === 'return' || key.name === 'enter') {
+				cleanup();
+				resolve('enter');
+			} else if (key.name === 'escape') {
+				cleanup();
+				resolve('escape');
+			} else if (key.ctrl && key.name === 'c') {
+				cleanup();
+				process.exit(130);
+			}
+		};
+		process.stdin.setRawMode(true);
+		process.stdin.resume();
+		readline.emitKeypressEvents(process.stdin);
+		process.stdin.on('keypress', onKey);
+	});
 };
 
 /** Block until Enter so menu views showing output stay readable. Deliberately
@@ -719,7 +763,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	// existing config (fresh configs default the console sink on).
 	let masterLogs = logConsole === 'true' || logFile !== 'false' || logEndpoint !== 'false' ? 'true' : 'false';
 
-	const CATEGORY_LABELS: Record<string, string> = { startup: 'Startup & schedule', ip_lookup: 'IP lookup', ip_change: 'IP address changes', zone_discovery: 'Zone discovery', dns_records: 'DNS records listing', dns_updates: 'DNS updates', duplicates: 'Duplicate cleanup', verification: 'Propagation verification', errors: 'Errors' };
+	const CATEGORY_LABELS: Record<string, string> = { startup: 'Startup', scheduled: 'Scheduled checks', ip_lookup: 'IP lookup', ip_change: 'IP address changes', zone_discovery: 'Zone discovery', dns_records: 'DNS records listing', dns_updates: 'DNS updates', duplicates: 'Duplicate cleanup', verification: 'Propagation verification', errors: 'Errors' };
 
 	// Toggle list for one sink's categories. "Done" stays first (above the
 	// toggles) so finishing the list is always one Enter from the top.
@@ -848,7 +892,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		{
 			action: async () => {
 				proxied = await selectPrompt(
-					'Enable Cloudflare Proxy (Orange Cloud)?\n\x1b[33mWarning: enabling the proxy may cause problems connecting via SSH — Cloudflare does not forward arbitrary TCP services (such as SSH) to the origin, so SSH to this hostname may break or behave unexpectedly.\x1b[0m',
+					'Enable Cloudflare Proxy (Orange Cloud)?\n\x1b[93mWarning: enabling the proxy may cause problems connecting via SSH — Cloudflare does not forward arbitrary TCP services (such as SSH) to the origin, so SSH to this hostname may break or behave unexpectedly.\x1b[0m',
 					[
 						{ label: 'Yes', value: 'true' },
 						{ label: 'No', value: 'false' },
@@ -1154,10 +1198,10 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		logMessage('Generated .env file via Wizard.');
 
 		if (validationError) {
-			console.log(`\x1b[33m\n⚠ Configuration saved, but it is invalid and the daemon will refuse to start: ${validationError}\x1b[0m`);
-			console.log(`\x1b[90mYour entries were saved to ${envPath} so nothing is lost — re-run the wizard (Edit existing configuration) to fix the value above.\x1b[0m`);
-			await pressEnterToReturn();
-			return 'menu';
+			console.log(`\x1b[93m\n⚠ Configuration saved, but it is invalid and the daemon will refuse to start: ${validationError}\x1b[0m`);
+			console.log(`\x1b[90mYour entries were saved to ${envPath} so nothing is lost.\x1b[0m`);
+			const key = await waitForEnterOrEscape('\nPress Enter to return to the configuration wizard and fix the values, or ESC to return to the main menu:');
+			return key === 'enter' ? 'env' : 'menu';
 		}
 
 		let action: string;
@@ -1282,7 +1326,7 @@ const runSystemdManager = async () => {
 		const isRunning = statusRaw.startsWith('Running');
 		const isFailed = statusRaw === 'Failed';
 
-		let statusColor = '\x1b[33m';
+		let statusColor = '\x1b[93m';
 		if (isRunning) statusColor = '\x1b[32m';
 		if (notInstalled || isFailed) statusColor = '\x1b[31m';
 
@@ -1329,7 +1373,7 @@ const runSystemdManager = async () => {
 						console.log(`\x1b[36m\x1b[1m--- ${SERVICE_NAME}.service (not installed — preview of the file that would be generated) ---\x1b[0m`);
 						console.log(preview.trimEnd());
 					} else {
-						console.log('\x1b[33mService is not installed and there is no valid configuration to preview from. Run the configuration wizard first.\x1b[0m');
+						console.log('\x1b[93mService is not installed and there is no valid configuration to preview from. Run the configuration wizard first.\x1b[0m');
 					}
 				}
 			} catch (e) {
@@ -1443,7 +1487,7 @@ const runPM2Manager = async () => {
 			return list.find((p) => p.name === PM2_SERVICE_NAME) || null;
 		} catch (e: any) {
 			if (e.message?.includes('EPERM') || e.stderr?.includes('EPERM')) {
-				throw new Error(`EPERM: Cannot connect to PM2 daemon.\n\nThe PM2 daemon was started by a different process or user.\nRun \x1b[33m${_pm2Cmd || 'pm2'} kill\x1b[0m in your terminal and try again.`);
+				throw new Error(`EPERM: Cannot connect to PM2 daemon.\n\nThe PM2 daemon was started by a different process or user.\nRun \x1b[93m${_pm2Cmd || 'pm2'} kill\x1b[0m in your terminal and try again.`);
 			}
 			return null;
 		}
@@ -1473,7 +1517,7 @@ const runPM2Manager = async () => {
 		} else if (notInstalled) {
 			statusLabel = '\x1b[31mNot Installed\x1b[0m';
 		} else {
-			const statusColor = isOnline ? '\x1b[32m' : '\x1b[33m';
+			const statusColor = isOnline ? '\x1b[32m' : '\x1b[93m';
 			statusLabel = `${statusColor}${primary!.pm2_env.status}\x1b[0m  [ID: ${primary!.pm_id}, Name: ${primary!.name}]`;
 		}
 
@@ -1533,7 +1577,7 @@ const runPM2Manager = async () => {
 				logMessage(`PM2: Removed ${targetName}`);
 			}
 		} catch (e: any) {
-			const hint = e.message?.includes('EPERM') || e.stderr?.includes?.('EPERM') ? '\n\x1b[33mHint: Run \x1b[1mpm2 kill\x1b[0m\x1b[33m in your terminal to reset the PM2 daemon, then retry.\x1b[0m' : '';
+			const hint = e.message?.includes('EPERM') || e.stderr?.includes?.('EPERM') ? '\n\x1b[93mHint: Run \x1b[1mpm2 kill\x1b[0m\x1b[93m in your terminal to reset the PM2 daemon, then retry.\x1b[0m' : '';
 			console.log(`\x1b[31mERROR: ${e.message}\x1b[0m${hint}`);
 		}
 		await pausePrompt();
@@ -1557,7 +1601,7 @@ const runTaskSchedulerManager = async () => {
 		const notInstalled = taskStatus === 'Not Installed';
 		const items = [...(notInstalled ? [{ label: `Install & Start Service (Task Scheduler)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled ? [{ label: 'Reload (restart with latest config)', value: 'reload' }] : []), ...(!notInstalled && taskStatus !== 'Disabled' ? [{ label: 'Stop Service', value: 'pause' }] : []), ...(!notInstalled && taskStatus !== 'Running' && taskStatus !== 'Ready' ? [{ label: 'Start Service', value: 'resume' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
 
-		const statusColor = taskStatus === 'Not Installed' ? '\x1b[31m' : taskStatus === 'Disabled' ? '\x1b[33m' : '\x1b[32m';
+		const statusColor = taskStatus === 'Not Installed' ? '\x1b[31m' : taskStatus === 'Disabled' ? '\x1b[93m' : '\x1b[32m';
 		const action = await selectPrompt(`--- WINDOWS TASK SCHEDULER ---\nService: ${TASK_NAME}\nStatus: ${statusColor}${taskStatus}\x1b[0m`, items);
 
 		if (action === 'back') break;
@@ -1720,7 +1764,7 @@ const runLaunchdManager = async () => {
 		const statusRaw = getLaunchdStatus();
 		const notInstalled = statusRaw === 'Not Installed';
 		const isRunning = statusRaw.startsWith('Running');
-		const statusColor = isRunning ? '\x1b[32m' : notInstalled ? '\x1b[31m' : '\x1b[33m';
+		const statusColor = isRunning ? '\x1b[32m' : notInstalled ? '\x1b[31m' : '\x1b[93m';
 
 		const items = [...(notInstalled ? [{ label: `Install & Start Service (LaunchDaemon)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: `Reload (restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'stop' }] : []), ...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'start' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
 
@@ -2118,12 +2162,12 @@ const offerRestartsAfterUpgrade = async () => {
 
 	const totalDetected = restartable.length + locked.length;
 	if (totalDetected > 0) {
-		const restartableLines = restartable.map((s) => `  \x1b[33m•\x1b[0m ${s.label}`);
+		const restartableLines = restartable.map((s) => `  \x1b[93m•\x1b[0m ${s.label}`);
 		const lockedLines = locked.map((s) => `  \x1b[31m• ${s} — restart manually\x1b[0m`);
 
 		// Always show locked services as a warning BEFORE any interactive prompt
 		if (locked.length > 0) {
-			console.log(`\n\x1b[33m[!] The following services are running but cannot be restarted without elevated privileges:\x1b[0m\n${lockedLines.join('\n')}`);
+			console.log(`\n\x1b[93m[!] The following services are running but cannot be restarted without elevated privileges:\x1b[0m\n${lockedLines.join('\n')}`);
 		}
 
 		if (restartable.length > 0) {
@@ -2201,13 +2245,13 @@ const notifyUpdateApplied = async (kind: 'npm' | 'git', fromLabel: string, toLab
 		const timer = setTimeout(() => ac.abort(), 8000);
 		const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ac.signal }).finally(() => clearTimeout(timer));
 		if (!res.ok) {
-			console.log(`\x1b[33mWarning: update notification endpoint returned HTTP ${res.status} (notification not marked as sent).\x1b[0m`);
+			console.log(`\x1b[93mWarning: update notification endpoint returned HTTP ${res.status} (notification not marked as sent).\x1b[0m`);
 			return;
 		}
 		writeLastNotifiedUpdate(key);
 		console.log(`\x1b[32mUpdate notification sent to your endpoint.\x1b[0m`);
 	} catch (e: any) {
-		console.log(`\x1b[33mWarning: failed to send update notification: ${e?.message ?? e}\x1b[0m`);
+		console.log(`\x1b[93mWarning: failed to send update notification: ${e?.message ?? e}\x1b[0m`);
 	}
 };
 
@@ -2299,13 +2343,13 @@ const runGitUpdate = async (currentVersion: string): Promise<boolean> => {
 			return false;
 		}
 		if (!isAncestor(localSha, remoteSha)) {
-			console.log(`\x1b[33mYour checkout has diverged from ${GITHUB_BRANCH} on GitHub (local ${shortOf(localSha)}, remote ${shortOf(remoteSha)}). Automatic update is not possible — resolve it manually with git.\x1b[0m`);
+			console.log(`\x1b[93mYour checkout has diverged from ${GITHUB_BRANCH} on GitHub (local ${shortOf(localSha)}, remote ${shortOf(remoteSha)}). Automatic update is not possible — resolve it manually with git.\x1b[0m`);
 			await pausePrompt();
 			return false;
 		}
 	}
 
-	console.log(`\n\x1b[33mNew dev build available! ${shortOf(localSha)} \u2192 ${shortOf(remoteSha)} (branch ${GITHUB_BRANCH})\x1b[0m\n`);
+	console.log(`\n\x1b[93mNew dev build available! ${shortOf(localSha)} \u2192 ${shortOf(remoteSha)} (branch ${GITHUB_BRANCH})\x1b[0m\n`);
 
 	const action = await selectPrompt(`Would you like to update to commit ${shortOf(remoteSha)} now?`, [
 		{ label: 'Yes, update now', value: 'yes' },
@@ -2313,7 +2357,7 @@ const runGitUpdate = async (currentVersion: string): Promise<boolean> => {
 	]);
 
 	if (action === 'no') {
-		console.log(`\n\x1b[33mUpdate skipped.\x1b[0m`);
+		console.log(`\n\x1b[93mUpdate skipped.\x1b[0m`);
 		return false;
 	}
 
@@ -2457,7 +2501,7 @@ const checkForUpdates = async () => {
 				}
 			}
 
-			console.log(`\n\x1b[33mNew version available! v${currentVersion} \u2192 v${latestVersion}\x1b[0m`);
+			console.log(`\n\x1b[93mNew version available! v${currentVersion} \u2192 v${latestVersion}\x1b[0m`);
 			console.log(`Detected package manager: ${pmName}\n`);
 
 			const action = await selectPrompt(`Would you like to upgrade to v${latestVersion} now?`, [
@@ -2466,7 +2510,7 @@ const checkForUpdates = async () => {
 			]);
 
 			if (action === 'no') {
-				console.log(`\n\x1b[33mUpgrade skipped.\x1b[0m`);
+				console.log(`\n\x1b[93mUpgrade skipped.\x1b[0m`);
 				return;
 			}
 
@@ -2860,7 +2904,7 @@ const runConfigPreview = async (): Promise<void> => {
 		console.log('No config file found. Run the configuration wizard first.');
 		return;
 	}
-	if (entries.vars.size === 0) console.log('(empty)');
+	if (entries.vars.size === 0) console.log('\x1b[90m(empty)\x1b[0m');
 	for (const [k, v] of entries.vars) console.log(`${k}=${isSecretConfigKey(k) ? maskSecretValue(v) : v}`);
 };
 
@@ -3273,8 +3317,8 @@ Global options (may be placed before or after the command):
 
 			const rt = detectRuntime();
 			const sudoTag = rt.isSudo ? ' \x1b[32m[SUDO]\x1b[0m' : '';
-			const devTag = isDevMode() ? ' \x1b[36m[DEV]\x1b[0m' : '';
-			const sudoWarning = rt.isSudo && !existingConfig ? `\x1b[33m[!] WARNING: Sudo detected but config was not found.\n    If you rely on local environment variables (like CDDS_ENV_PATH), they may have been wiped.\n    Recommendation: Use "sudo -E cdds" to preserve them.\x1b[0m\n\n` : '';
+			const devTag = isDevMode() ? ' \x1b[35m[DEV]\x1b[0m' : '';
+			const sudoWarning = rt.isSudo && !existingConfig ? `\x1b[93m[!] WARNING: Sudo detected but config was not found.\n    If you rely on local environment variables (like CDDS_ENV_PATH), they may have been wiped.\n    Recommendation: Use "sudo -E cdds" to preserve them.\x1b[0m\n\n` : '';
 
 			const header = updateNotice + `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service v${await getDisplayVersion()}\x1b[0m${debugTag}${sudoTag}${devTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
 			updateNotice = '';

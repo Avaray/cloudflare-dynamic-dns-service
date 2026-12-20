@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 
 /** Toggleable log categories (each log record belongs to exactly one). */
-export const LOG_CATEGORIES = ["startup", "ip_lookup", "ip_change", "zone_discovery", "dns_records", "dns_updates", "duplicates", "verification", "errors"] as const;
+export const LOG_CATEGORIES = ["startup", "scheduled", "ip_lookup", "ip_change", "zone_discovery", "dns_records", "dns_updates", "duplicates", "verification", "errors"] as const;
 export type LogCategory = (typeof LOG_CATEGORIES)[number];
 
 /** Parse CDDS_LOG_CATEGORIES. Unset = undefined (all enabled); empty = none enabled. Unknown names are preserved so validation rejects them. */
