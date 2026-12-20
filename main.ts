@@ -1112,7 +1112,7 @@ export async function startDaemon() {
     origError(`CDDS_LOG_CONSOLE=true`);
     origError(`CDDS_LOG_FILE=true`);
     origError(`CDDS_LOG_ENDPOINT=http://example.com/logs`);
-    origError(`CDDS_DISCORD_MESSAGE_FORMAT=**[{level}]** {message}`);
+    origError(`CDDS_DISCORD_MESSAGE_FORMAT="[{timestamp}] **[{level}]** {message}"`);
     origError(`CDDS_LOG_FORMAT=text (text, json)`);
     origError(`CDDS_CHECK_INTERVAL=5`);
     process.exit(1);

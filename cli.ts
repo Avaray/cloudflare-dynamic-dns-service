@@ -318,15 +318,17 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 		const render = () => {
 			process.stdout.write('\x1B[2J\x1B[0;0H');
 			console.log(`\x1b[36m\x1b[1m${question}\x1b[0m`);
-			const hints: string[] = [];
+			// Single hint line: reset only when a default exists to reset to,
+			// clear only when there is a value to clear.
+			const hints = ['Enter confirm'];
 			if (allowSaveAction) {
-				hints.push('Ctrl+←/→ to go Back/Next');
-				hints.push('Ctrl+S to save');
-				hints.push('Ctrl+R to reset');
+				hints.push('Ctrl+←/→ back/next');
+				if (originalDefault) hints.push('Ctrl+R reset');
 			}
-			if (currentDefault) hints.push('Ctrl+D to clear');
-			if (secret && process.stdin.isTTY) hints.push(revealed ? 'Ctrl+H to hide' : 'Ctrl+H to reveal');
-			if (hints.length > 0) console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
+			if (currentDefault || (secret && maskedValue.length > 0)) hints.push('Ctrl+D clear');
+			if (allowSaveAction) hints.push('Ctrl+S save');
+			if (secret && process.stdin.isTTY) hints.push(revealed ? 'Ctrl+H hide' : 'Ctrl+H reveal');
+			console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
 			console.log();
 			if (secret) {
 				console.log(`\x1b[90mCurrent value:\x1b[0m \x1b[33m${currentDefault ? (revealed ? currentDefault : '•••••••• (hidden)') : '(empty)'}\x1b[0m`);
@@ -486,7 +488,7 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 };
 
 type SelectItem = { label: string; value: string; disabled?: boolean; dim?: boolean };
-const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void): Promise<string> => {
+const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void, opts?: { hideJumpHint?: boolean }): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		// If the default index lands on a disabled item, find the first enabled one
 		const firstEnabled = items.findIndex((item) => !item.disabled);
@@ -498,14 +500,7 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 			process.stdout.write('\x1B[2J\x1B[0;0H'); // Clear and move to top
 			console.log(`\x1b[36m\x1b[1m${question}\x1b[0m`);
 
-			const hints: string[] = [];
-			if (allowSaveAction) {
-				hints.push('Ctrl+←/→ to go Back/Next');
-				hints.push('Ctrl+S to save');
-				hints.push('Ctrl+R to reset');
-			}
-			if (hints.length > 0) console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m\n`);
-			else console.log();
+			console.log();
 			items.forEach((item, index) => {
 				if (item.disabled) {
 					// Dark gray — visually unavailable but readable
@@ -519,7 +514,14 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 					console.log(`  ${item.label}`);
 				}
 			});
-			console.log('\n(Use ↑/↓ arrows to navigate, Enter/Space to select)');
+			// Single hint line: every entry only when that action is currently available.
+			const hints = ['↑↓ navigate', 'Enter/Space select'];
+			if (allowSaveAction) {
+				if (!opts?.hideJumpHint) hints.push('Ctrl+←/→ back/next');
+				if (selectedIndex !== initialIndex) hints.push('Ctrl+R reset');
+				hints.push('Ctrl+S save');
+			}
+			console.log(`\n\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
 		};
 
 		const moveCursor = (direction: 1 | -1) => {
@@ -698,7 +700,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	let fileCategoriesEnabled = sinkCategorySet('CDDS_LOG_FILE_CATEGORIES', initialConfig?.logFileCategories);
 	let endpointCategoriesEnabled = sinkCategorySet('CDDS_LOG_ENDPOINT_CATEGORIES', initialConfig?.logEndpointCategories);
 	let discordUsername = existingVars['CDDS_DISCORD_USERNAME'] || initialConfig?.discordUsername || 'Cloudflare DDNS';
-	let discordMessageFormat = existingVars['CDDS_DISCORD_MESSAGE_FORMAT'] || initialConfig?.discordMessageFormat || '**[{level}]** {message}';
+	let discordMessageFormat = existingVars['CDDS_DISCORD_MESSAGE_FORMAT'] || initialConfig?.discordMessageFormat || '[{timestamp}] **[{level}]** {message}';
 
 	let systemdMode = existingVars['CDDS_SYSTEMD_MODE'] || process.env.CDDS_SYSTEMD_MODE || 'false';
 	let logFormat = existingVars['CDDS_LOG_FORMAT'] || initialConfig?.logFormat || 'text';
@@ -1158,14 +1160,36 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			return 'menu';
 		}
 
-		const action = await selectPrompt('Saved .env successfully! What do you want to do now?', [
-			{ label: 'Install as a service', value: 'install' },
-			{ label: 'Run temporarily (built-in daemon)', value: 'daemon' },
-			{ label: 'Return to main menu', value: 'menu' },
-		]);
+		let action: string;
+		for (;;) {
+			try {
+				action = await selectPrompt(
+					'Saved .env successfully! What do you want to do now?',
+					[
+						{ label: 'Return to main menu', value: 'menu' },
+						{ label: 'Return to configuration', value: 'env' },
+						{ label: 'Install as a service', value: 'install' },
+						{ label: 'Run temporarily (built-in daemon)', value: 'daemon' },
+					],
+					0,
+					true,
+					undefined,
+					{ hideJumpHint: true },
+				);
+				break;
+			} catch (e: any) {
+				// Ctrl+Left here silently jumps back into the wizard (e.g. after
+				// Ctrl+Right skipped past the last field); no hint advertises it.
+				if (e.message === 'BACK') return 'env';
+				if (e.message === 'FORWARD') continue;
+				if (e.message === 'SAVE_AND_RETURN') return 'menu';
+				throw e;
+			}
+		}
 
 		if (action === 'install') return 'install_prompt';
 		if (action === 'daemon') return 'daemon';
+		if (action === 'env') return 'env';
 		return 'menu';
 	} catch (e: any) {
 		console.log(`\x1b[31m\nFailed to save configuration file: ${e.message}\x1b[0m`);

@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Systemd manager — view the service file**: The Systemd manager gained a **View service file (.service)** entry that prints the installed unit file (`/etc/systemd/system/cloudflare-dynamic-dns-service.service`) as-is. When the service is not installed, it previews the unit file that would be generated from the current configuration instead. The preview is read-only and works without root; the manager itself can now be opened without root (all modifying actions still require it).
 
+- **Wizard — post-save menu**: After a successful save the follow-up menu is now ordered **Return to main menu**, **Return to configuration**, **Install as a service**, **Run temporarily (built-in daemon)**. Jumping past the last wizard field with Ctrl+Right lands in this menu, from which Ctrl+Left silently returns to the configuration wizard (no hint advertises it).
+
+### Changed
+
+- **Unified key hints**: Prompts now show a single hint line in one place, listing only currently available actions (navigation, Enter/Space select or confirm, Ctrl+←/→ field jumps, Ctrl+R reset — only with a default to reset to or a changed selection, Ctrl+D clear — only with a value to clear, Ctrl+S save). Previously wizard selects showed two hint lines at once.
+- **Default Discord message format** is now `[{timestamp}] **[{level}]** {message}` (previously `**[{level}]** {message}`); existing configurations are unaffected.
+
 ---
 
 ## [1.23.0] - 2026-12-20

@@ -34,7 +34,7 @@ export function detectEndpointKind(endpoint: string): EndpointKind {
 export function buildEndpointPayload(endpoint: string, msg: { level: string; tag: string; timestamp: string; message: string }, opts?: { discordUsername?: string; discordMessageFormat?: string }): { kind: EndpointKind; payload: any } {
   const kind = detectEndpointKind(endpoint);
   if (kind === "discord") {
-    const content = (opts?.discordMessageFormat || "**[{level}]** {message}")
+    const content = (opts?.discordMessageFormat || "[{timestamp}] **[{level}]** {message}")
       .replace(/{level}/gi, msg.level.toUpperCase())
       .replace(/{tag}/gi, msg.tag)
       .replace(/{timestamp}/gi, msg.timestamp)
@@ -482,7 +482,7 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logFile,
     logEndpoint,
     discordUsername: env.CDDS_DISCORD_USERNAME || "Cloudflare DDNS",
-    discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT ?? "**[{level}]** {message}",
+    discordMessageFormat: env.CDDS_DISCORD_MESSAGE_FORMAT ?? "[{timestamp}] **[{level}]** {message}",
     logFormat: (env.CDDS_LOG_FORMAT ?? "text").toLowerCase() as "text" | "json",
     logMaxLines: parseNumberOrNaN(env.CDDS_LOG_MAX_LINES, "1000"),
     logCategories: parseLogCategories(env.CDDS_LOG_CATEGORIES) ?? legacyLogLevelToCategories(legacyLevel),
