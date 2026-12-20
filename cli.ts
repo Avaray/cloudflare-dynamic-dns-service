@@ -478,7 +478,7 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 					console.log(`  ${item.label}`);
 				}
 			});
-			console.log('\n(Use ↑/↓ arrows to navigate, Enter to select)');
+			console.log('\n(Use ↑/↓ arrows to navigate, Enter/Space to select)');
 		};
 
 		const moveCursor = (direction: 1 | -1) => {
@@ -517,7 +517,7 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 			} else if (key.name === 'down') {
 				moveCursor(1);
 				renderMenu();
-			} else if (key.name === 'return' || key.name === 'enter') {
+			} else if (key.name === 'return' || key.name === 'enter' || key.name === 'space') {
 				if (items[selectedIndex].disabled) return; // safety guard
 				const selectedValue = items[selectedIndex].value;
 				cleanup();
