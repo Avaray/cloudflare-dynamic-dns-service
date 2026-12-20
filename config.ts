@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, renameSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 
 /** Toggleable log categories (each log record belongs to exactly one). */
@@ -175,6 +175,81 @@ export function getEnvPath(): string {
 
 export function getLogDir(): string {
   return process.env.CDDS_LOGS_DIR ? resolve(process.env.CDDS_LOGS_DIR) : dirname(getEnvPath());
+}
+
+/** Normalize a version string for comparison: trim whitespace and a leading "v". */
+export function normalizeVersion(v: string): string {
+  return v.trim().replace(/^v/i, "");
+}
+
+/** Extract the first semver-looking version from command output (e.g. `cdds version`). */
+export function parseVersionOutput(out: string): string | null {
+  const m = out.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?/);
+  return m ? m[0] : null;
+}
+
+/** Read the installed version from the package.json next to the calling module (../package.json in the installed layout, ./package.json in dev). */
+export function getInstalledVersion(moduleUrl: string, fallback: string): string {
+  for (const rel of ["../package.json", "./package.json"]) {
+    try {
+      const pkg = JSON.parse(readFileSync(new URL(rel, moduleUrl), "utf8"));
+      if (pkg?.version) return normalizeVersion(String(pkg.version));
+    } catch {}
+  }
+  return normalizeVersion(fallback);
+}
+
+export interface DaemonState {
+  pid: number;
+  version: string;
+  startedAt: string;
+}
+
+/** Path of the daemon state file (written by the daemon at startup so tooling can tell which version is actually running; lives next to the PID file). */
+export function getDaemonStatePath(logDir: string = getLogDir()): string {
+  return resolve(logDir, "cdds-daemon-state.json");
+}
+
+/** Persist the running daemon's PID/version/start time. Best-effort: callers should not fail over a state file. */
+export function writeDaemonState(state: DaemonState, logDir: string = getLogDir()): void {
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(getDaemonStatePath(logDir), JSON.stringify({ pid: state.pid, version: normalizeVersion(state.version), startedAt: state.startedAt }, null, 2) + "\n", "utf8");
+}
+
+/** Read the daemon state file. Returns null when missing or malformed. */
+export function readDaemonState(logDir: string = getLogDir()): DaemonState | null {
+  try {
+    const raw = JSON.parse(readFileSync(getDaemonStatePath(logDir), "utf8"));
+    if (typeof raw?.pid === "number" && typeof raw?.version === "string" && typeof raw?.startedAt === "string") {
+      return { pid: raw.pid, version: normalizeVersion(raw.version), startedAt: raw.startedAt };
+    }
+  } catch {}
+  return null;
+}
+
+/** Per-user CLI state directory (XDG state home); falls back to the log dir when no home directory is known. */
+export function getCliStateDir(): string {
+  const base = process.env.XDG_STATE_HOME || (process.env.HOME ? resolve(process.env.HOME, ".local", "state") : null);
+  return base ? resolve(base, "cdds") : getLogDir();
+}
+
+export function getLastSeenVersionPath(stateDir: string = getCliStateDir()): string {
+  return resolve(stateDir, "last-seen-version");
+}
+
+/** Version the CLI last ran as (for one-time "updated from X to Y" notices). Null when never recorded. */
+export function readLastSeenVersion(stateDir: string = getCliStateDir()): string | null {
+  try {
+    const v = normalizeVersion(readFileSync(getLastSeenVersionPath(stateDir), "utf8"));
+    return v || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastSeenVersion(version: string, stateDir: string = getCliStateDir()): void {
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(getLastSeenVersionPath(stateDir), normalizeVersion(version) + "\n", "utf8");
 }
 
 function unquoteValue(raw: string): string {

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories, buildEndpointPayload, detectEndpointKind } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories, buildEndpointPayload, detectEndpointKind, normalizeVersion, parseVersionOutput, getInstalledVersion, writeDaemonState, readDaemonState, writeLastSeenVersion, readLastSeenVersion } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -222,6 +222,50 @@ describe("configPathFromCmdline", () => {
     expect(configPathFromCmdline("node /x/dist/cli.js start")).toBeNull();
     expect(configPathFromCmdline(null)).toBeNull();
     expect(configPathFromCmdline("node cli.js start --env")).toBeNull();
+  });
+});
+
+describe("version helpers", () => {
+  test("normalizeVersion strips whitespace and a leading v", () => {
+    expect(normalizeVersion("v1.24.0")).toBe("1.24.0");
+    expect(normalizeVersion("  1.24.0\n")).toBe("1.24.0");
+    expect(normalizeVersion("V2.0.0-beta.1")).toBe("2.0.0-beta.1");
+  });
+  test("parseVersionOutput finds the first semver in command output", () => {
+    expect(parseVersionOutput("v1.24.0\n")).toBe("1.24.0");
+    expect(parseVersionOutput("prefix 1.2.3-rc.1+build suffix")).toBe("1.2.3-rc.1+build");
+    expect(parseVersionOutput("no version here")).toBeNull();
+  });
+  test("getInstalledVersion falls back when no package.json is found", () => {
+    expect(getInstalledVersion("file:///nonexistent-dir/x.ts", "9.9.9")).toBe("9.9.9");
+    expect(getInstalledVersion("file:///nonexistent-dir/x.ts", "v9.9.9")).toBe("9.9.9");
+  });
+});
+
+describe("daemon state file", () => {
+  test("round-trips pid/version/startedAt and normalizes the version", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cdds-dstate-"));
+    writeDaemonState({ pid: 4242, version: "v1.24.0", startedAt: "2026-12-20T00:00:00.000Z" }, dir);
+    expect(readDaemonState(dir)).toEqual({ pid: 4242, version: "1.24.0", startedAt: "2026-12-20T00:00:00.000Z" });
+  });
+  test("returns null for a missing or malformed file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cdds-dstate-"));
+    expect(readDaemonState(dir)).toBeNull();
+    writeFileSync(join(dir, "cdds-daemon-state.json"), "{not json", "utf8");
+    expect(readDaemonState(dir)).toBeNull();
+    writeFileSync(join(dir, "cdds-daemon-state.json"), JSON.stringify({ pid: "x" }), "utf8");
+    expect(readDaemonState(dir)).toBeNull();
+  });
+});
+
+describe("last-seen version marker", () => {
+  test("round-trips and overwrites", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cdds-lastseen-"));
+    expect(readLastSeenVersion(dir)).toBeNull();
+    writeLastSeenVersion("v1.23.0", dir);
+    expect(readLastSeenVersion(dir)).toBe("1.23.0");
+    writeLastSeenVersion("1.24.0", dir);
+    expect(readLastSeenVersion(dir)).toBe("1.24.0");
   });
 });
 

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Update detection — the app now knows it was updated**: After an in-app upgrade, the installer result is verified by asking the installed `cdds` binary for its version; "Successfully upgraded" is shown only when it matches, otherwise an error explains the likely prefix/PATH mismatch. The daemon records its version at startup (next to the PID file), and `cdds status` (including `--json`: `version`, `installedVersion`, `restartRequired`) reports the running daemon's version and flags "restart required" when the installed package is newer than the running process. The interactive CLI also keeps a last-seen-version marker and shows a one-time "CDDS was updated: vX → vY" notice on the next start — including for updates installed manually outside the app. The daemon startup log now includes its version.
+
 - **Config wizard — proxy/SSH warning**: The "Enable Cloudflare Proxy (Orange Cloud)?" step now warns that enabling the proxy may cause problems connecting via SSH, because Cloudflare does not forward arbitrary TCP services (such as SSH) to the origin.
 
 - **Systemd manager — view the service file**: The Systemd manager gained a **View service file (.service)** entry that prints the installed unit file (`/etc/systemd/system/cloudflare-dynamic-dns-service.service`) as-is. When the service is not installed, it previews the unit file that would be generated from the current configuration instead. The preview is read-only and works without root; the manager itself can now be opened without root (all modifying actions still require it).

@@ -2,7 +2,7 @@ import gip from "gip";
 import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, buildEndpointPayload, type CloudflareConfig, type LogCategory } from "./config.ts";
+import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, buildEndpointPayload, getInstalledVersion, writeDaemonState, type CloudflareConfig, type LogCategory } from "./config.ts";
 
 applyEarlyEnvArg();
 loadDotEnv();
@@ -842,6 +842,7 @@ class CloudflareDDNS {
     if (this.config.logs) {
       this.info("startup", "─".repeat(50));
       this.info("startup", `Starting Cloudflare DDNS service for ${this.config.targets.length} target${this.config.targets.length > 1 ? "s" : ""}`);
+      this.info("startup", `Version: ${getInstalledVersion(import.meta.url, "unknown")}`);
       this.info("startup", `Config file: ${getEnvPath()}`);
       this.info("startup", `Targets: ${this.config.targets.join(", ")}`);
       this.info("startup", `Update interval: ${intervalMinutes} minutes`);
@@ -911,6 +912,11 @@ export { CloudflareDDNS };
 export async function startDaemon() {
   const config = getConfig();
   const logDir = getLogDir();
+
+  // Record which version is actually running (for `cdds status` staleness checks). Best-effort.
+  try {
+    writeDaemonState({ pid: process.pid, version: getInstalledVersion(import.meta.url, "unknown"), startedAt: new Date().toISOString() }, logDir);
+  } catch {}
   let logFilePath = resolve(logDir, "cdds.log");
 
   if (config.logFile) {

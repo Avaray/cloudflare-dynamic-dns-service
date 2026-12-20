@@ -13,7 +13,7 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, buildEndpointPayload, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, buildEndpointPayload, getInstalledVersion, normalizeVersion, parseVersionOutput, readDaemonState, readLastSeenVersion, writeLastSeenVersion, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
@@ -218,13 +218,7 @@ export const FALLBACK_VERSION = '1.23.0';
 
 /** Read the version from the package.json next to dist/ (installed layout) or the repo root (dev). */
 export async function getPackageVersion(): Promise<string> {
-	for (const rel of ['../package.json', './package.json']) {
-		try {
-			const pkg = JSON.parse(await fsPromises.readFile(new URL(rel, import.meta.url), 'utf8'));
-			if (pkg?.version) return pkg.version;
-		} catch {}
-	}
-	return FALLBACK_VERSION;
+	return getInstalledVersion(import.meta.url, FALLBACK_VERSION);
 }
 
 /**
@@ -1923,6 +1917,31 @@ const runDaemonManager = async () => {
 	}
 };
 
+/**
+ * Verify an upgrade actually landed: resolve the `cdds` binary now on PATH and
+ * ask it for its version. Falls back to the package.json next to the currently
+ * running script (the installer replaces files in place) when no binary can be
+ * resolved/executed. Prevents a false "Successfully upgraded" when the package
+ * manager installed into a different prefix than the binary being run.
+ */
+const verifyInstalledVersion = async (expectedVersion: string): Promise<{ ok: boolean; reported: string | null }> => {
+	const expected = normalizeVersion(expectedVersion);
+	try {
+		const binOut = runFile(isWindows ? 'where' : 'which', ['cdds'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString();
+		const bin = binOut
+			.split(/\r?\n/)
+			.map((s) => s.trim())
+			.find(Boolean);
+		if (bin) {
+			const out = runFile(bin, ['version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).toString();
+			const reported = parseVersionOutput(out);
+			return { ok: reported === expected, reported };
+		}
+	} catch {}
+	const reported = parseVersionOutput(await getPackageVersion());
+	return { ok: reported === expected, reported };
+};
+
 const checkForUpdates = async () => {
 	console.clear();
 	console.log('\x1b[34m\x1b[1m--- CDDS UPDATER ---\x1b[0m\n');
@@ -1990,7 +2009,18 @@ const checkForUpdates = async () => {
 		console.log(`\nRunning: ${installCmd}`);
 		const [installBin, ...installArgs] = installCmd.split(' ');
 		runFile(installBin, installArgs, { stdio: 'inherit', timeout: 0 });
-		console.log(`\n\x1b[32mSuccessfully upgraded to v${latestVersion}!\x1b[0m`);
+
+		const verification = await verifyInstalledVersion(latestVersion);
+		if (!verification.ok) {
+			console.log(`\n\x1b[31mERROR: The installer finished, but the \`cdds\` available now reports ${verification.reported ? `v${verification.reported}` : 'no version'} instead of v${latestVersion}.\nThe package may have been installed into a different prefix than the \`cdds\` on your PATH. Nothing was restarted.\nTo fix it manually, run: ${installCmd}\x1b[0m`);
+			await pausePrompt();
+			return;
+		}
+		console.log(`\n\x1b[32mSuccessfully upgraded to v${latestVersion}! (verified: cdds now reports v${verification.reported})\x1b[0m`);
+		// Record the pre-upgrade version so the next CLI start shows a one-time "updated" notice.
+		try {
+			writeLastSeenVersion(currentVersion);
+		} catch {}
 
 		// --- Detect running services (split by permission access) ---
 		type RunningService = { label: string; restart: () => void | Promise<void> };
@@ -2727,6 +2757,24 @@ const main = async () => {
 				}
 			}
 
+			// Which version is the running daemon actually executing? The daemon
+			// records it at startup; a mismatch with the installed version means
+			// the packages were updated under a still-running old process.
+			const installedVersion = normalizeVersion(await getPackageVersion());
+			let daemonVersion: string | null = null;
+			let daemonRestartRequired = false;
+			if (daemonRunning && daemonPid) {
+				const dstate = readDaemonState();
+				if (dstate && dstate.pid === daemonPid) {
+					daemonVersion = dstate.version;
+					daemonRestartRequired = dstate.version !== installedVersion;
+				}
+			}
+			if (daemonRunning && daemonVersion) {
+				daemonLine += `, v${daemonVersion}`;
+				if (daemonRestartRequired) daemonLine += ` — installed v${installedVersion}, restart required`;
+			}
+
 			const daemonConfigPath = daemonRunning && daemonPid ? resolveDaemonConfigPath(daemonPid) : null;
 
 			const services: Array<{ name: string; status: string; running: boolean }> = [];
@@ -2744,6 +2792,14 @@ const main = async () => {
 					if (get('LoadState') !== 'not-found') {
 						running = get('ActiveState') === 'active';
 						status = running ? `Running (PID: ${get('MainPID') !== '0' ? get('MainPID') : '?'})` : get('ActiveState') === 'failed' ? 'Failed' : 'Stopped';
+						if (running) {
+							const mainPid = parseInt(get('MainPID'), 10);
+							const dstate = readDaemonState();
+							if (mainPid && dstate && dstate.pid === mainPid) {
+								status += `, v${dstate.version}`;
+								if (dstate.version !== installedVersion) status += ` — installed v${installedVersion}, restart required`;
+							}
+						}
 					}
 				} catch {}
 				services.push({ name: 'Systemd', status, running });
@@ -2798,7 +2854,7 @@ const main = async () => {
 				console.log(
 					JSON.stringify(
 						{
-							daemon: { running: daemonRunning, pid: daemonPid, configPath: daemonConfigPath },
+							daemon: { running: daemonRunning, pid: daemonPid, configPath: daemonConfigPath, version: daemonVersion, installedVersion, restartRequired: daemonRestartRequired },
 							services: services.map((s) => ({ name: s.name, status: s.status, running: s.running })),
 						},
 						null,
@@ -2851,6 +2907,19 @@ Global options (may be placed before or after the command):
 	}
 
 	// Interactive Mode
+	// One-time "updated" notice: compare the version this CLI last ran as with
+	// the installed one (also catches updates installed manually via the package
+	// manager). Shown once in the first menu render, then the marker advances.
+	let updateNotice = '';
+	try {
+		const currentVersion = normalizeVersion(await getPackageVersion());
+		const lastSeen = readLastSeenVersion();
+		if (lastSeen && lastSeen !== currentVersion) {
+			updateNotice = `\x1b[32m\x1b[1m✓ CDDS was updated: v${lastSeen} → v${currentVersion}\x1b[0m\n`;
+		}
+		writeLastSeenVersion(currentVersion);
+	} catch {}
+
 	let view = 'menu';
 
 	const pm2Available = isPM2Available();
@@ -2908,7 +2977,8 @@ Global options (may be placed before or after the command):
 			const sudoTag = rt.isSudo ? ' \x1b[32m[SUDO]\x1b[0m' : '';
 			const sudoWarning = rt.isSudo && !existingConfig ? `\x1b[33m[!] WARNING: Sudo detected but config was not found.\n    If you rely on local environment variables (like CDDS_ENV_PATH), they may have been wiped.\n    Recommendation: Use "sudo -E cdds" to preserve them.\x1b[0m\n\n` : '';
 
-			const header = `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service v${await getPackageVersion()}\x1b[0m${debugTag}${sudoTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
+			const header = updateNotice + `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service v${await getPackageVersion()}\x1b[0m${debugTag}${sudoTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
+			updateNotice = '';
 			const action = await selectPrompt(header, menuItems);
 			if (action === 'exit') break;
 			view = action;
