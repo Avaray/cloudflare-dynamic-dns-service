@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Wizard — disabled categories are dimmed**: In the per-output category toggle lists, categories switched OFF render dimmed (gray) so the active set is scannable at a glance; the highlighted item stays fully visible.
+- **CLI header shows the version**: The main menu and `cdds help` title now read `Cloudflare Dynamic DNS Service v<version>` (followed by the existing `[DEBUG MODE]` / `[SUDO]` tags) instead of `(CDDS)`.
+
+---
+
 ## [1.21.0] - 2026-12-20
 
 ### Changed

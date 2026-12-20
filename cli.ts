@@ -444,7 +444,7 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 	});
 };
 
-type SelectItem = { label: string; value: string; disabled?: boolean };
+type SelectItem = { label: string; value: string; disabled?: boolean; dim?: boolean };
 const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		// If the default index lands on a disabled item, find the first enabled one
@@ -471,6 +471,9 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 					console.log(`  \x1b[90m${item.label}\x1b[0m`);
 				} else if (index === selectedIndex) {
 					console.log(`\x1b[32m❯ ${item.label}\x1b[0m`);
+				} else if (item.dim) {
+					// Dimmed but still selectable (e.g. a category toggled OFF).
+					console.log(`  \x1b[90m${item.label}\x1b[0m`);
 				} else {
 					console.log(`  ${item.label}`);
 				}
@@ -665,12 +668,13 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		let enabled = new Set(current);
 		let cursor = 0;
 		for (;;) {
-			const options: Array<{ label: string; value: string }> = [{ label: 'Done', value: '__done' }, ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c }))];
+			const options: Array<{ label: string; value: string; dim?: boolean }> = [{ label: 'Done', value: '__done' }, ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c, dim: !enabled.has(c) }))];
 			const choice = await selectPrompt(`${title}: toggle categories ON/OFF, then Done`, options, cursor, true, () => {
 				// Ctrl+R: restore the toggle set from when this step was entered.
 				enabled = new Set(initial);
 				LOG_CATEGORIES.forEach((c, i) => {
 					options[i + 1].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
+					options[i + 1].dim = !enabled.has(c);
 				});
 			});
 			if (choice === '__done') break;
@@ -2578,7 +2582,7 @@ const main = async () => {
 		return;
 	} else if (command === 'help' || command === '--help' || command === '-h') {
 		console.log(`
-Cloudflare Dynamic DNS Service (CDDS)
+Cloudflare Dynamic DNS Service v${await getPackageVersion()}
 
 Usage:
 
@@ -2660,7 +2664,7 @@ Global options (may be placed before or after the command):
 			const sudoTag = rt.isSudo ? ' \x1b[32m[SUDO]\x1b[0m' : '';
 			const sudoWarning = rt.isSudo && !existingConfig ? `\x1b[33m[!] WARNING: Sudo detected but config was not found.\n    If you rely on local environment variables (like CDDS_ENV_PATH), they may have been wiped.\n    Recommendation: Use "sudo -E cdds" to preserve them.\x1b[0m\n\n` : '';
 
-			const header = `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service (CDDS)\x1b[0m${debugTag}${sudoTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
+			const header = `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service v${await getPackageVersion()}\x1b[0m${debugTag}${sudoTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
 			const action = await selectPrompt(header, menuItems);
 			if (action === 'exit') break;
 			view = action;
