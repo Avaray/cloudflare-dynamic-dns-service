@@ -220,7 +220,7 @@ WantedBy=multi-user.target
 
 // (pidLooksLikeCdds / isCddsProcess / readProcessCmdline live in config.ts)
 
-export const FALLBACK_VERSION = '1.23.0';
+export const FALLBACK_VERSION = '1.24.0';
 
 /** Read the version from the package.json next to dist/ (installed layout) or the repo root (dev). */
 export async function getPackageVersion(): Promise<string> {

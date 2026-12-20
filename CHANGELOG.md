@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+---
+
+## [1.24.0] - 2026-12-20
+
 ### Added
 
 - **Dev mode (`--dev`) with git-based updates**: A new `--dev` flag runs the CLI in dev mode — the header shows a cyan `[DEV]` tag after `[SUDO]` and the version gains the short lowercase commit hash as build metadata (e.g. `v1.23.0+874aae5`); normal mode keeps the plain semver. In dev mode the updater tracks the latest commit on GitHub (`main`) instead of npm releases: source checkouts update via `git pull --ff-only` + rebuild (refusing to touch a dirty working tree, and detecting ahead/diverged checkouts), while global installs clone to a temp dir, build there and install globally, tracking the commit via a `git-head` state marker. Build/install operations pick the best available runtime in the order bun > node > deno. After a verified update (either channel) a single endpoint notification is sent when an endpoint is configured and logging is enabled — deduped via a `last-notified-update` marker so re-running the updater never spams; no-change checks stay silent. Switching between `--dev` and normal mode is safe: the channel follows the current invocation's flag, and an npm update clears the stale git marker.
