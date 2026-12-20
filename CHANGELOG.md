@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Invalid configuration after save**: pressing Enter now returns to the configuration wizard to fix the values (the saved entries are prefilled), and ESC returns to the main menu.
 - **Key hints always at the top**: the single hint line now renders above the options/field in every prompt instead of below the list.
 - **Color scheme**: warnings use bright yellow, errors red, dev mode magenta, the highlighted list item bright green, wizard field names white, and key hints plus empty-field markers bright black.
+- **Ctrl+T toggle all**: In the log category toggle lists, Ctrl+T flips every category at once (all on → all off, otherwise all on).
 
 ---
 

@@ -489,7 +489,7 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 };
 
 type SelectItem = { label: string; value: string; disabled?: boolean; dim?: boolean };
-const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void, opts?: { hideJumpHint?: boolean }): Promise<string> => {
+const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void, opts?: { hideJumpHint?: boolean }, onToggleAll?: () => void): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		// If the default index lands on a disabled item, find the first enabled one
 		const firstEnabled = items.findIndex((item) => !item.disabled);
@@ -506,6 +506,7 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 			if (allowSaveAction) {
 				if (!opts?.hideJumpHint) hints.push('Ctrl+←/→ back/next');
 				if (selectedIndex !== initialIndex) hints.push('Ctrl+R reset');
+				if (onToggleAll) hints.push('Ctrl+T toggle all');
 				hints.push('Ctrl+S save');
 			}
 			console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
@@ -554,6 +555,11 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 				// lets callers with extra state (log categories) restore that too.
 				selectedIndex = initialIndex;
 				onReset?.();
+				renderMenu();
+			} else if (onToggleAll && key.ctrl && key.name === 't') {
+				// Caller-owned bulk action (log category toggle-all): flip the
+				// underlying set, then re-render with refreshed labels/dimming.
+				onToggleAll();
 				renderMenu();
 			} else if (key.name === 'up') {
 				moveCursor(-1);
@@ -773,16 +779,32 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		let cursor = 0;
 		for (;;) {
 			const options: Array<{ label: string; value: string; dim?: boolean }> = [{ label: 'Done', value: '__done' }, ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c, dim: !enabled.has(c) }))];
+			const refreshLabels = () => {
+				LOG_CATEGORIES.forEach((c, i) => {
+					options[i + 1].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
+					options[i + 1].dim = !enabled.has(c);
+				});
+			};
 			let choice: string;
 			try {
-				choice = await selectPrompt(`${title}: toggle categories ON/OFF, then Done`, options, cursor, true, () => {
-					// Ctrl+R: restore the toggle set from when this step was entered.
-					enabled = new Set(initial);
-					LOG_CATEGORIES.forEach((c, i) => {
-						options[i + 1].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
-						options[i + 1].dim = !enabled.has(c);
-					});
-				});
+				choice = await selectPrompt(
+					`${title}: toggle categories ON/OFF, then Done`,
+					options,
+					cursor,
+					true,
+					() => {
+						// Ctrl+R: restore the toggle set from when this step was entered.
+						enabled = new Set(initial);
+						refreshLabels();
+					},
+					undefined,
+					() => {
+						// Ctrl+T: toggle all — everything on → all off, otherwise all on.
+						const allOn = LOG_CATEGORIES.every((c) => enabled.has(c));
+						LOG_CATEGORIES.forEach((c) => (allOn ? enabled.delete(c) : enabled.add(c)));
+						refreshLabels();
+					},
+				);
 			} catch (e: any) {
 				// Ctrl+Left/Right jump: the field's current value is the toggle
 				// set as displayed (Enter/Space are the toggle actions, a jump
