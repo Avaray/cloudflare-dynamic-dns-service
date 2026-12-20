@@ -774,7 +774,6 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	// Toggle list for one sink's categories. "Done" stays first (above the
 	// toggles) so finishing the list is always one Enter from the top.
 	const promptCategoryToggles = async (title: string, current: Set<string>): Promise<Set<string>> => {
-		const initial = new Set(current);
 		let enabled = new Set(current);
 		let cursor = 0;
 		for (;;) {
@@ -793,8 +792,8 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					cursor,
 					true,
 					() => {
-						// Ctrl+R: restore the toggle set from when this step was entered.
-						enabled = new Set(initial);
+						// Ctrl+R: restore the defaults — every category on.
+						enabled = new Set(LOG_CATEGORIES);
 						refreshLabels();
 					},
 					undefined,
