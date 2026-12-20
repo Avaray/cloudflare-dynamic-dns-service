@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Log rotation limit is counted in entries**: The wizard label and docs now say "entries" instead of "lines" for `CDDS_LOG_MAX_LINES` — the limit always counted log records (in JSON format one entry is one line; in text format a multi-line message is one entry). The variable name is unchanged for compatibility.
+- **List prompts no longer flicker**: Selection lists now redraw in place instead of clearing the whole screen on every keypress, coalesce bursts of arrow keys into one repaint, and hide the terminal caret while a list is open (restored on exit, including SIGTERM/SIGHUP).
 
 ---
 

@@ -527,18 +527,31 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 };
 
 type SelectItem = { label: string; value: string; disabled?: boolean; dim?: boolean };
-const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void, opts?: { hideJumpHint?: boolean }, onToggleAll?: () => void): Promise<string> => {
+const selectPrompt = (question: string, items: SelectItem[], defaultIndex: number = 0, allowSaveAction: boolean = false, onReset?: () => void, opts?: { hideJumpHint?: boolean; skipInitialClear?: boolean }, onToggleAll?: () => void): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		// If the default index lands on a disabled item, find the first enabled one
 		const firstEnabled = items.findIndex((item) => !item.disabled);
 		let selectedIndex = items[defaultIndex]?.disabled ? (firstEnabled >= 0 ? firstEnabled : 0) : defaultIndex;
 		const initialIndex = selectedIndex;
 		let rl: readline.Interface | null = null;
+		let cursorHidden = false;
+		const showCursor = () => {
+			if (cursorHidden) {
+				cursorHidden = false;
+				try {
+					process.stdout.write('\x1b[?25h');
+				} catch {}
+			}
+		};
+		const onTerminate = () => {
+			showCursor();
+			process.exit(143);
+		};
 
+		let hasRendered = false;
+		let renderScheduled = false;
 		const renderMenu = () => {
-			process.stdout.write('\x1B[2J\x1B[0;0H'); // Clear and move to top
 			const titleColor = allowSaveAction ? '\x1b[37m\x1b[1m' : '\x1b[36m\x1b[1m';
-			console.log(`${titleColor}${question}\x1b[0m`);
 			// Single hint line at the top: every entry only when currently available.
 			const hints = ['↑↓ navigate', 'Enter/Space select'];
 			if (allowSaveAction) {
@@ -547,20 +560,34 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 				if (onToggleAll) hints.push('Ctrl+T toggle all');
 				hints.push('Ctrl+S save');
 			}
-			console.log(`\x1b[90m(${hints.join('  |  ')})\x1b[0m`);
-			console.log();
+			const lines = [`${titleColor}${question}\x1b[0m`, `\x1b[90m(${hints.join('  |  ')})\x1b[0m`, ''];
 			items.forEach((item, index) => {
 				if (item.disabled) {
 					// Dark gray — visually unavailable but readable
-					console.log(`  \x1b[90m${item.label}\x1b[0m`);
+					lines.push(`  \x1b[90m${item.label}\x1b[0m`);
 				} else if (index === selectedIndex) {
-					console.log(`\x1b[92m❯ ${item.label}\x1b[0m`);
+					lines.push(`\x1b[92m❯ ${item.label}\x1b[0m`);
 				} else if (item.dim) {
 					// Dimmed but still selectable (e.g. a category toggled OFF).
-					console.log(`  \x1b[90m${item.label}\x1b[0m`);
+					lines.push(`  \x1b[90m${item.label}\x1b[0m`);
 				} else {
-					console.log(`  ${item.label}`);
+					lines.push(`  ${item.label}`);
 				}
+			});
+			// First render clears the screen; later renders redraw in place
+			// (home + lines + clear-to-end) so arrow moves don't flicker and
+			// the caret doesn't jump to the top-left on every keypress.
+			const prefix = hasRendered || opts?.skipInitialClear ? '\x1B[H' : '\x1B[2J\x1B[0;0H';
+			process.stdout.write(prefix + lines.join('\r\n') + '\r\n\x1B[J');
+			hasRendered = true;
+		};
+		// Coalesce bursts of keypresses (held arrow key) into one repaint.
+		const scheduleRender = () => {
+			if (renderScheduled) return;
+			renderScheduled = true;
+			queueMicrotask(() => {
+				renderScheduled = false;
+				renderMenu();
 			});
 		};
 
@@ -593,18 +620,18 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 				// lets callers with extra state (log categories) restore that too.
 				selectedIndex = initialIndex;
 				onReset?.();
-				renderMenu();
+				scheduleRender();
 			} else if (onToggleAll && key.ctrl && key.name === 't') {
 				// Caller-owned bulk action (log category toggle-all): flip the
 				// underlying set, then re-render with refreshed labels/dimming.
 				onToggleAll();
-				renderMenu();
+				scheduleRender();
 			} else if (key.name === 'up') {
 				moveCursor(-1);
-				renderMenu();
+				scheduleRender();
 			} else if (key.name === 'down') {
 				moveCursor(1);
-				renderMenu();
+				scheduleRender();
 			} else if (key.name === 'return' || key.name === 'enter' || key.name === 'space') {
 				if (items[selectedIndex].disabled) return; // safety guard
 				const selectedValue = items[selectedIndex].value;
@@ -621,11 +648,21 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 			if (process.stdin.isTTY) process.stdin.setRawMode(false);
 			process.stdin.removeListener('keypress', onKeyPress);
 			process.stdin.pause();
+			process.removeListener('SIGTERM', onTerminate);
+			process.removeListener('SIGHUP', onTerminate);
+			showCursor();
 			if (rl) rl.close();
 		};
 
 		if (process.stdin.isTTY) {
 			process.stdin.setRawMode(true);
+			// Hide the terminal caret in lists (it has no meaning there and
+			// would sit parked at the bottom); restored on every exit path,
+			// including SIGTERM/SIGHUP via onTerminate.
+			cursorHidden = true;
+			process.stdout.write('\x1b[?25l');
+			process.once('SIGTERM', onTerminate);
+			process.once('SIGHUP', onTerminate);
 			process.stdin.resume();
 			readline.emitKeypressEvents(process.stdin);
 			process.stdin.on('keypress', onKeyPress);
@@ -843,6 +880,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	const promptCategoryToggles = async (title: string, current: Set<string>, cloneFrom?: Set<string>): Promise<Set<string>> => {
 		let enabled = new Set(current);
 		let cursor = 0;
+		let iteration = 0;
 		const offset = cloneFrom ? 2 : 1;
 		for (;;) {
 			const options: Array<{ label: string; value: string; dim?: boolean }> = [{ label: 'Done', value: '__done' }, ...(cloneFrom ? [{ label: 'Use from previous', value: '__clone_prev__' }] : []), ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c, dim: !enabled.has(c) }))];
@@ -864,7 +902,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 						enabled = new Set(LOG_CATEGORIES);
 						refreshLabels();
 					},
-					undefined,
+					{ skipInitialClear: iteration > 0 },
 					() => {
 						// Ctrl+T: toggle all — everything on → all off, otherwise all on.
 						const allOn = LOG_CATEGORIES.every((c) => enabled.has(c));
@@ -883,6 +921,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 				}
 				throw e;
 			}
+			iteration++;
 			if (choice === '__done') break;
 			if (choice === '__clone_prev__' && cloneFrom) {
 				// Copy the previous endpoint's categories; toggles stay available for tweaks.
