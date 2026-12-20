@@ -316,6 +316,10 @@ const endpointKindLabel = (url: string): string | null => {
 			return 'Slack';
 		case 'telegram':
 			return 'Telegram';
+		case 'googlechat':
+			return 'Google Chat';
+		case 'ifttt':
+			return 'IFTTT';
 		default:
 			return 'Generic';
 	}

@@ -20,17 +20,19 @@ export function categoryEnabled(enabled: readonly string[] | undefined, category
   return !enabled || enabled.includes(category);
 }
 
-export type EndpointKind = "discord" | "slack" | "telegram" | "generic";
+export type EndpointKind = "discord" | "slack" | "telegram" | "googlechat" | "ifttt" | "generic";
 
 /** Classify a log endpoint URL. Telegram URLs are the full sendMessage URL (chat_id may be carried as a `?chat_id=` query parameter). */
 export function detectEndpointKind(endpoint: string): EndpointKind {
   if (endpoint.includes("discord.com/api/webhooks")) return "discord";
   if (endpoint.includes("hooks.slack.com")) return "slack";
   if (endpoint.includes("api.telegram.org/")) return "telegram";
+  if (endpoint.includes("chat.googleapis.com")) return "googlechat";
+  if (endpoint.includes("maker.ifttt.com/trigger/")) return "ifttt";
   return "generic";
 }
 
-/** Build the POST payload for a log endpoint (Discord / Slack / Telegram / generic JSON webhook). */
+/** Build the POST payload for a log endpoint (Discord / Slack / Telegram / Google Chat / IFTTT / generic JSON webhook). */
 export function buildEndpointPayload(endpoint: string, msg: { level: string; tag: string; timestamp: string; message: string }, opts?: { discordUsername?: string; discordMessageFormat?: string }): { kind: EndpointKind; payload: any } {
   const kind = detectEndpointKind(endpoint);
   if (kind === "discord") {
@@ -41,8 +43,11 @@ export function buildEndpointPayload(endpoint: string, msg: { level: string; tag
       .replace(/{message}/gi, msg.message);
     return { kind, payload: { username: opts?.discordUsername || "Cloudflare DDNS", content } };
   }
-  if (kind === "slack") {
+  if (kind === "slack" || kind === "googlechat") {
     return { kind, payload: { text: msg.message } };
+  }
+  if (kind === "ifttt") {
+    return { kind, payload: { value1: msg.message } };
   }
   if (kind === "telegram") {
     let chatId: string | null = null;

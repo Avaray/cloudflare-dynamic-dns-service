@@ -302,6 +302,19 @@ describe("git update markers", () => {
   });
 });
 
+describe("endpoint kinds: Google Chat and IFTTT", () => {
+  test("detects Google Chat and IFTTT by domain", () => {
+    expect(detectEndpointKind("https://chat.googleapis.com/v1/spaces/AAAAAAAAABA/messages?key=k&token=t")).toBe("googlechat");
+    expect(detectEndpointKind("https://maker.ifttt.com/trigger/cdds_ip_changed/with/key/abc123")).toBe("ifttt");
+    expect(detectEndpointKind("https://example.com/hook")).toBe("generic");
+  });
+  test("payloads: Google Chat shares the Slack text shape, IFTTT uses value1", () => {
+    const msg = { level: "info", tag: "SYSTEM", timestamp: "2026-12-20 10:00:00", message: "hello" };
+    expect(buildEndpointPayload("https://chat.googleapis.com/v1/spaces/S/messages?key=k&token=t", msg)).toEqual({ kind: "googlechat", payload: { text: "hello" } });
+    expect(buildEndpointPayload("https://maker.ifttt.com/trigger/ev/with/key/k", msg)).toEqual({ kind: "ifttt", payload: { value1: "hello" } });
+  });
+});
+
 describe("endpoint batching", () => {
   const rec = (message: string, extra: Partial<EndpointLogRecord> = {}): EndpointLogRecord => ({ level: "info", tag: "SYSTEM", timestamp: "2026-12-20 10:00:00", message, ...extra });
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
