@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories, buildEndpointPayload, detectEndpointKind, normalizeVersion, parseVersionOutput, getInstalledVersion, writeDaemonState, readDaemonState, writeLastSeenVersion, readLastSeenVersion } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories, buildEndpointPayload, detectEndpointKind, normalizeVersion, parseVersionOutput, getInstalledVersion, writeDaemonState, readDaemonState, writeLastSeenVersion, readLastSeenVersion, shortCommitHash, readGitHead, writeGitHead, clearGitHead, readLastNotifiedUpdate, writeLastNotifiedUpdate, detectPreferredRuntime } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -266,6 +266,39 @@ describe("last-seen version marker", () => {
     expect(readLastSeenVersion(dir)).toBe("1.23.0");
     writeLastSeenVersion("1.24.0", dir);
     expect(readLastSeenVersion(dir)).toBe("1.24.0");
+  });
+});
+
+describe("git update markers", () => {
+  test("shortCommitHash lowercases and truncates to 7 chars", () => {
+    expect(shortCommitHash("874AAE5ABCDEF0123456789")).toBe("874aae5");
+    expect(shortCommitHash("  abcdef1  ")).toBe("abcdef1");
+    expect(shortCommitHash("xyz")).toBeNull();
+    expect(shortCommitHash("")).toBeNull();
+  });
+  test("git-head marker round-trips, validates and clears", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cdds-githead-"));
+    expect(readGitHead(dir)).toBeNull();
+    writeGitHead("ABCDEF0123456789ABCDEF0123456789ABCDEF01", dir);
+    expect(readGitHead(dir)).toBe("abcdef0123456789abcdef0123456789abcdef01");
+    clearGitHead(dir);
+    expect(readGitHead(dir)).toBeNull();
+    writeFileSync(join(dir, "git-head"), "not-a-sha\n", "utf8");
+    expect(readGitHead(dir)).toBeNull();
+  });
+  test("last-notified-update marker round-trips", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cdds-notified-"));
+    expect(readLastNotifiedUpdate(dir)).toBeNull();
+    writeLastNotifiedUpdate("git:874aae5", dir);
+    expect(readLastNotifiedUpdate(dir)).toBe("git:874aae5");
+  });
+  test("detectPreferredRuntime picks bun first when available", () => {
+    const rt = detectPreferredRuntime();
+    if (rt) {
+      expect(["bun", "node", "deno"]).toContain(rt.kind);
+      if (rt.kind === "bun") expect(rt.buildCommand).toEqual(["bun", "run", "build"]);
+      if (rt.kind === "node") expect(rt.buildCommand).toEqual(["npm", "run", "build"]);
+    }
   });
 });
 

@@ -4,7 +4,8 @@ import { execFileSync, spawn } from 'child_process';
 import { promises as fsPromises } from 'node:fs';
 import { appendFileSync, writeFileSync, unlinkSync, existsSync, readFileSync, realpathSync, openSync, readSync, closeSync, fstatSync, statSync, readlinkSync } from 'fs';
 import { fileURLToPath } from 'node:url';
-import { resolve, dirname } from 'path';
+import { resolve, dirname, join } from 'path';
+import { tmpdir } from 'os';
 
 /** Run a command with an argv array — no shell, so paths with spaces/quotes cannot break or inject. */
 const runFile = (cmd: string, args: string[], options: any = {}) => {
@@ -13,13 +14,13 @@ const runFile = (cmd: string, args: string[], options: any = {}) => {
 import * as readline from 'readline';
 
 import { startDaemon, getConfig, CloudflareDDNS } from './main.ts';
-import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, buildEndpointPayload, getInstalledVersion, normalizeVersion, parseVersionOutput, readDaemonState, readLastSeenVersion, writeLastSeenVersion, type CloudflareConfig } from './config.ts';
+import { validateConfig, buildConfig, parseEnvText, detectApiKeyType, resolveApiKeyType, getEnvPath, getLogDir, writeConfigFileAtomic, formatTimestamp, pidLooksLikeCdds, isCddsProcess, readProcessCmdline, parseLogCategories, LOG_CATEGORIES, configPathFromCmdline, buildEndpointPayload, getInstalledVersion, normalizeVersion, parseVersionOutput, readDaemonState, readLastSeenVersion, writeLastSeenVersion, shortCommitHash, readGitHead, writeGitHead, clearGitHead, readLastNotifiedUpdate, writeLastNotifiedUpdate, detectPreferredRuntime, type CloudflareConfig } from './config.ts';
 
 export { pidLooksLikeCdds, isCddsProcess };
 
 const isWindows = process.platform === 'win32';
 
-// Early --env and --debug detection
+// Early --env, --debug and --dev detection
 {
 	const envIdx = process.argv.findIndex((a) => a === '--env' || a === '-e');
 	if (envIdx !== -1 && process.argv[envIdx + 1]) {
@@ -29,6 +30,11 @@ const isWindows = process.platform === 'win32';
 	const debugIdx = process.argv.findIndex((a) => a === '--debug' || a === '-d');
 	if (debugIdx !== -1) {
 		process.env.CDDS_DEBUG = 'true';
+	}
+
+	const devIdx = process.argv.findIndex((a) => a === '--dev');
+	if (devIdx !== -1) {
+		process.env.CDDS_DEV_MODE = 'true';
 	}
 }
 
@@ -220,6 +226,38 @@ export const FALLBACK_VERSION = '1.23.0';
 export async function getPackageVersion(): Promise<string> {
 	return getInstalledVersion(import.meta.url, FALLBACK_VERSION);
 }
+
+/** Dev mode (--dev / CDDS_DEV_MODE): updates track the latest git commit instead of the newest npm release. */
+export const isDevMode = (): boolean => process.env.CDDS_DEV_MODE === 'true';
+
+/** Install root of the running code: the folder containing package.json (parent of dist/ in the installed layout, the script folder in a source checkout). */
+export const getInstallRoot = (): string => {
+	const scriptDir = dirname(fileURLToPath(import.meta.url));
+	return existsSync(join(scriptDir, 'package.json')) ? scriptDir : dirname(scriptDir);
+};
+
+/** Full commit SHA of the running code: from .git in a source checkout, else the git-head marker left by the last dev update. */
+export const getLocalGitSha = (): string | null => {
+	const root = getInstallRoot();
+	if (existsSync(join(root, '.git'))) {
+		try {
+			const out = runFile('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 })
+				.toString()
+				.trim()
+				.toLowerCase();
+			if (/^[0-9a-f]{40}$/.test(out)) return out;
+		} catch {}
+	}
+	return readGitHead();
+};
+
+/** Version string for display: plain semver normally; in dev mode with a known commit, semver plus short lowercase hash (build metadata). */
+export const getDisplayVersion = async (): Promise<string> => {
+	const base = await getPackageVersion();
+	if (!isDevMode()) return base;
+	const short = shortCommitHash(getLocalGitSha() ?? '');
+	return short ? `${base}+${short}` : base;
+};
 
 /**
  * Which service-manager actions genuinely need a valid .env configuration.
@@ -933,7 +971,6 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			},
 		},
 		{
-			condition: () => process.env.CDDS_DEBUG === 'true',
 			action: async () => {
 				systemdMode = await selectPrompt(
 					'Enable Systemd Mode (disable file logging if journald is active)?',
@@ -950,7 +987,6 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			},
 		},
 		{
-			condition: () => process.env.CDDS_DEBUG === 'true',
 			action: async () => {
 				logFormat = await selectPrompt(
 					'Log format:',
@@ -967,7 +1003,6 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			},
 		},
 		{
-			condition: () => process.env.CDDS_DEBUG === 'true',
 			action: async () => {
 				logMaxLines = await textPrompt('Max log lines (before rotation):', logMaxLines, true);
 			},
@@ -976,7 +1011,6 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			},
 		},
 		{
-			condition: () => process.env.CDDS_DEBUG === 'true',
 			action: async () => {
 				debugMode = await selectPrompt(
 					'Enable CDDS_DEBUG permanently?',
@@ -1090,12 +1124,10 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		delete existingVars['CDDS_DISCORD_MESSAGE_FORMAT'];
 	}
 
-	if (process.env.CDDS_DEBUG === 'true') {
-		existingVars['CDDS_SYSTEMD_MODE'] = systemdMode;
-		existingVars['CDDS_LOG_FORMAT'] = logFormat;
-		existingVars['CDDS_LOG_MAX_LINES'] = logMaxLines;
-		existingVars['CDDS_DEBUG'] = debugMode;
-	}
+	existingVars['CDDS_SYSTEMD_MODE'] = systemdMode;
+	existingVars['CDDS_LOG_FORMAT'] = logFormat;
+	existingVars['CDDS_LOG_MAX_LINES'] = logMaxLines;
+	existingVars['CDDS_DEBUG'] = debugMode;
 
 	// Always persist what the user entered, even when it is not valid yet
 	// (e.g. a required field left empty): losing a full wizard pass over one
@@ -1942,6 +1974,410 @@ const verifyInstalledVersion = async (expectedVersion: string): Promise<{ ok: bo
 	return { ok: reported === expected, reported };
 };
 
+const offerRestartsAfterUpgrade = async () => {
+	// --- Detect running services (split by permission access) ---
+	type RunningService = { label: string; restart: () => void | Promise<void> };
+	const restartable: RunningService[] = []; // user has permission
+	const locked: string[] = []; // running but no permission
+
+	// Built-in Daemon — restart means stop the old process AND spawn a new one.
+	try {
+		if (await fileExists(getPidFile())) {
+			const pid = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
+			if (pid && !isNaN(pid) && isCddsProcess(pid)) {
+				restartable.push({
+					label: 'Built-in Daemon',
+					restart: async () => {
+						await stopProcess(pid);
+						const newPid = spawnDaemonProcess();
+						await fsPromises.writeFile(getPidFile(), newPid.toString(), 'utf8');
+					},
+				});
+			}
+		}
+	} catch (err: any) {
+		debugLog(`Built-in daemon check failed: ${err.message}`);
+	}
+
+	// PM2 — no elevated privileges needed
+	if (isPM2Available()) {
+		try {
+			const PM2_SVC = 'Cloudflare-Dynamic-DNS-Service';
+			const raw = runPm2(['jlist'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
+			const list = JSON.parse(raw) as any[];
+			const cddsProc = list.find((p: any) => p.name === PM2_SVC && p.pm2_env?.status === 'online');
+			if (cddsProc) {
+				restartable.push({
+					label: 'PM2 Service',
+					restart: () => {
+						runPm2(['restart', PM2_SVC], { stdio: 'ignore' });
+					},
+				});
+			}
+		} catch (err: any) {
+			debugLog(`PM2 check failed: ${err.message}`);
+		}
+	}
+
+	// Systemd
+	if (isSystemdAvailable()) {
+		try {
+			const SYSTEMD_SVC = 'cloudflare-dynamic-dns-service';
+			const out = runFile('systemctl', ['is-active', SYSTEMD_SVC], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 })
+				.toString()
+				.trim();
+			if (out === 'active') {
+				if (_isRoot) {
+					restartable.push({
+						label: 'Systemd Service',
+						restart: () => {
+							runFile('systemctl', ['restart', SYSTEMD_SVC], { stdio: 'inherit' });
+						},
+					});
+				} else {
+					locked.push('Systemd Service (requires root)');
+				}
+			}
+		} catch (err: any) {
+			debugLog(`Systemd check failed: ${err.message}`);
+		}
+	}
+
+	// Windows Task Scheduler
+	if (isWindows) {
+		try {
+			const out = runFile('schtasks', ['/query', '/tn', TASK_NAME, '/fo', 'LIST'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString();
+			if (out.includes('Running') || out.includes('Ready')) {
+				if (_isAdmin) {
+					restartable.push({
+						label: 'Windows Task Scheduler',
+						restart: () => {
+							try {
+								runFile('schtasks', ['/end', '/tn', TASK_NAME], { stdio: 'ignore' });
+							} catch {}
+							runFile('schtasks', ['/run', '/tn', TASK_NAME], { stdio: 'ignore' });
+						},
+					});
+				} else {
+					locked.push('Windows Task Scheduler (requires Administrator)');
+				}
+			}
+		} catch (err: any) {
+			debugLog(`Windows Task Scheduler check failed: ${err.message}`);
+		}
+	}
+
+	// Launchd (macOS)
+	if (process.platform === 'darwin') {
+		const LAUNCHD_LBL = 'com.cdds.cloudflare-dynamic-dns-service';
+		try {
+			const out = runFile('launchctl', ['list', LAUNCHD_LBL], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
+			if (out.includes('"PID"')) {
+				if (_isRoot) {
+					restartable.push({
+						label: 'Launchd Service (macOS)',
+						restart: () => {
+							try {
+								runFile('launchctl', ['stop', LAUNCHD_LBL], { stdio: 'ignore' });
+							} catch {}
+							runFile('launchctl', ['start', LAUNCHD_LBL], { stdio: 'ignore' });
+						},
+					});
+				} else {
+					locked.push('Launchd Service (requires root)');
+				}
+			}
+		} catch (err: any) {
+			debugLog(`Launchd check failed: ${err.message}`);
+		}
+	}
+
+	const totalDetected = restartable.length + locked.length;
+	if (totalDetected > 0) {
+		const restartableLines = restartable.map((s) => `  \x1b[33m•\x1b[0m ${s.label}`);
+		const lockedLines = locked.map((s) => `  \x1b[31m• ${s} — restart manually\x1b[0m`);
+
+		// Always show locked services as a warning BEFORE any interactive prompt
+		if (locked.length > 0) {
+			console.log(`\n\x1b[33m[!] The following services are running but cannot be restarted without elevated privileges:\x1b[0m\n${lockedLines.join('\n')}`);
+		}
+
+		if (restartable.length > 0) {
+			const restartableList = restartableLines.join('\n');
+			const promptHeader = `\nThe following services can be restarted now:\n${restartableList}\n\nWould you like to restart them?`;
+			const restartAction = await selectPrompt(promptHeader, [
+				{ label: 'Yes, restart now', value: 'yes' },
+				{ label: 'No, I will restart them manually', value: 'no' },
+			]);
+			if (restartAction === 'yes') {
+				console.clear();
+				for (const svc of restartable) {
+					try {
+						console.log(`Restarting ${svc.label}...`);
+						await svc.restart();
+						console.log(`\x1b[32m✓ ${svc.label} restarted.\x1b[0m`);
+					} catch (e: any) {
+						console.log(`\x1b[31m✗ Failed to restart ${svc.label}: ${e.message}\x1b[0m`);
+					}
+				}
+			}
+		}
+	}
+
+	const cliRestartAction = await selectPrompt('\nWould you like to restart the CLI to apply the update?', [
+		{ label: 'Yes, restart CLI now', value: 'yes' },
+		{ label: 'No, go back to main menu', value: 'no' },
+	]);
+
+	if (cliRestartAction === 'no') {
+		return;
+	}
+
+	console.log('\n\x1b[36mRestarting CDDS CLI to apply changes...\x1b[0m');
+	await new Promise((resolve) => setTimeout(resolve, 1000));
+	console.clear();
+
+	const { spawnSync } = await import('node:child_process');
+	const rt = detectRuntime();
+	const _execPath = rt.execPath;
+	const _args = rt.serviceArgs ? [...rt.serviceArgs.split(' '), process.argv[1]] : [process.argv[1]];
+	debugLog(`Spawning: ${_execPath} ${_args.join(' ')}`);
+
+	const child = spawnSync(_execPath, _args, { stdio: 'inherit' });
+
+	if (child.error) {
+		debugLog(new Error(`spawnSync error: ${child.error.message}`));
+		await pausePrompt();
+	} else if (child.status !== 0) {
+		debugLog(new Error(`Child exited with status ${child.status}`));
+		await pausePrompt();
+	}
+
+	process.exit(0);
+};
+
+/**
+ * Send a one-time endpoint notification about a verified upgrade. Deduped via
+ * the last-notified-update marker ("npm:<version>" / "git:<shortsha>") so
+ * re-running the updater never spams the endpoint; only recorded after a
+ * successful delivery. Best-effort: failures warn in the CLI, never fail the update.
+ */
+const notifyUpdateApplied = async (kind: 'npm' | 'git', fromLabel: string, toLabel: string) => {
+	try {
+		const key = `${kind}:${toLabel}`;
+		if (readLastNotifiedUpdate() === key) return;
+		const cfg = await parseEnv().catch(() => null);
+		const endpoint = cfg?.logEndpoint;
+		if (!cfg || !endpoint || endpoint === 'false') return;
+		// Respect the master logging switch: any sink on means logging is enabled.
+		if (!cfg.logConsole && !cfg.logFile && !cfg.logEndpoint) return;
+		const message = kind === 'npm' ? `CDDS successfully updated: v${fromLabel} → v${toLabel} (via npm).` : `CDDS successfully updated to dev build ${fromLabel} → ${toLabel} (via git).`;
+		const { payload } = buildEndpointPayload(endpoint, { level: 'info', tag: 'SYSTEM', timestamp: formatTimestamp(), message }, { discordUsername: cfg.discordUsername, discordMessageFormat: cfg.discordMessageFormat });
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), 8000);
+		const res = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: ac.signal }).finally(() => clearTimeout(timer));
+		if (!res.ok) {
+			console.log(`\x1b[33mWarning: update notification endpoint returned HTTP ${res.status} (notification not marked as sent).\x1b[0m`);
+			return;
+		}
+		writeLastNotifiedUpdate(key);
+		console.log(`\x1b[32mUpdate notification sent to your endpoint.\x1b[0m`);
+	} catch (e: any) {
+		console.log(`\x1b[33mWarning: failed to send update notification: ${e?.message ?? e}\x1b[0m`);
+	}
+};
+
+const GITHUB_REPO = 'Avaray/cloudflare-dynamic-dns-service';
+const GITHUB_BRANCH = 'main';
+
+const gitShow = (args: string[]): string =>
+	runFile('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 })
+		.toString()
+		.trim();
+
+/** Latest commit SHA on the remote branch: GitHub API first, `git ls-remote` as fallback in a checkout. */
+const fetchRemoteHeadSha = async (root: string | null): Promise<string | null> => {
+	try {
+		const ac = new AbortController();
+		const timer = setTimeout(() => ac.abort(), 10000);
+		const res = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/commits/${GITHUB_BRANCH}`, { signal: ac.signal, headers: { Accept: 'application/vnd.github+json' } }).finally(() => clearTimeout(timer));
+		if (res.ok) {
+			const data = (await res.json()) as any;
+			if (typeof data?.sha === 'string') return data.sha.toLowerCase();
+		}
+	} catch {}
+	if (root) {
+		try {
+			const sha = gitShow(['-C', root, 'ls-remote', 'origin', `refs/heads/${GITHUB_BRANCH}`]).split(/\s+/)[0];
+			if (/^[0-9a-f]{40}$/i.test(sha)) return sha.toLowerCase();
+		} catch {}
+	}
+	return null;
+};
+
+/**
+ * Dev-mode update flow: track the latest commit on GitHub instead of npm
+ * releases. In a source checkout this is `git pull --ff-only` + rebuild; for a
+ * global install it clones to a temp dir, builds there and installs the folder
+ * globally (the local commit is then tracked via the git-head marker).
+ * Returns true when an update was applied and verified (caller offers service
+ * restarts); false when the flow was fully handled here (already latest,
+ * skipped, ahead/diverged, or an error was already reported).
+ */
+const runGitUpdate = async (currentVersion: string): Promise<boolean> => {
+	const root = getInstallRoot();
+	const isCheckout = existsSync(join(root, '.git'));
+	const shortOf = (sha: string | null): string => (sha ? (shortCommitHash(sha) ?? 'unknown') : 'unknown');
+
+	let localSha: string | null = null;
+	if (isCheckout) {
+		try {
+			localSha = gitShow(['-C', root, 'rev-parse', 'HEAD']).toLowerCase();
+		} catch {}
+	}
+	if (!localSha) localSha = readGitHead();
+
+	// Refresh remote-tracking refs when possible so ancestry checks work.
+	let fetched = false;
+	if (isCheckout) {
+		try {
+			runFile('git', ['-C', root, 'fetch', '--quiet', 'origin', GITHUB_BRANCH], { stdio: 'ignore', timeout: 30000 });
+			fetched = true;
+		} catch {}
+	}
+	let remoteSha: string | null = null;
+	if (fetched) {
+		try {
+			remoteSha = gitShow(['-C', root, 'rev-parse', `origin/${GITHUB_BRANCH}`]).toLowerCase();
+		} catch {}
+	}
+	if (!remoteSha) remoteSha = await fetchRemoteHeadSha(isCheckout ? root : null);
+	if (!remoteSha) throw new Error('Could not determine the latest commit on GitHub (network unreachable?).');
+
+	const isAncestor = (a: string, b: string): boolean => {
+		try {
+			runFile('git', ['-C', root, 'merge-base', '--is-ancestor', a, b], { stdio: 'ignore', timeout: 15000 });
+			return true;
+		} catch {
+			return false;
+		}
+	};
+
+	if (localSha && localSha === remoteSha) {
+		console.log(`\x1b[32mYou are using the latest dev build (commit ${shortOf(remoteSha)}, v${currentVersion}).\x1b[0m`);
+		await pausePrompt();
+		return false;
+	}
+	if (isCheckout && fetched && localSha) {
+		if (isAncestor(remoteSha, localSha)) {
+			console.log(`\x1b[32mYour dev build (commit ${shortOf(localSha)}) is ahead of ${GITHUB_BRANCH} on GitHub — nothing to update.\x1b[0m`);
+			await pausePrompt();
+			return false;
+		}
+		if (!isAncestor(localSha, remoteSha)) {
+			console.log(`\x1b[33mYour checkout has diverged from ${GITHUB_BRANCH} on GitHub (local ${shortOf(localSha)}, remote ${shortOf(remoteSha)}). Automatic update is not possible — resolve it manually with git.\x1b[0m`);
+			await pausePrompt();
+			return false;
+		}
+	}
+
+	console.log(`\n\x1b[33mNew dev build available! ${shortOf(localSha)} \u2192 ${shortOf(remoteSha)} (branch ${GITHUB_BRANCH})\x1b[0m\n`);
+
+	const action = await selectPrompt(`Would you like to update to commit ${shortOf(remoteSha)} now?`, [
+		{ label: 'Yes, update now', value: 'yes' },
+		{ label: 'No, maybe later', value: 'no' },
+	]);
+
+	if (action === 'no') {
+		console.log(`\n\x1b[33mUpdate skipped.\x1b[0m`);
+		return false;
+	}
+
+	const rtPref = detectPreferredRuntime();
+	if (!rtPref) {
+		console.log(`\n\x1b[31mERROR: No supported runtime (bun, node or deno) found on PATH to build with.\x1b[0m`);
+		await pausePrompt();
+		return false;
+	}
+
+	if (isCheckout) {
+		let dirty = '';
+		try {
+			dirty = gitShow(['-C', root, 'status', '--porcelain']);
+		} catch {}
+		if (dirty) {
+			console.log(`\n\x1b[31mERROR: The working tree at ${root} has uncommitted changes. Commit or stash them before updating.\x1b[0m`);
+			await pausePrompt();
+			return false;
+		}
+		console.log(`\nRunning: git -C ${root} pull --ff-only origin ${GITHUB_BRANCH}`);
+		runFile('git', ['-C', root, 'pull', '--ff-only', 'origin', GITHUB_BRANCH], { stdio: 'inherit', timeout: 0 });
+		console.log(`\nBuilding with ${rtPref.kind}: ${rtPref.buildCommand.join(' ')}`);
+		runFile(rtPref.buildCommand[0], rtPref.buildCommand.slice(1), { stdio: 'inherit', timeout: 0, cwd: root });
+
+		let after: string | null = null;
+		try {
+			after = gitShow(['-C', root, 'rev-parse', 'HEAD']).toLowerCase();
+		} catch {}
+		if (after === remoteSha) {
+			// Verified below (shared success path).
+		} else if (after && fetched && isAncestor(remoteSha, after)) {
+			console.log(`\n\x1b[32mYour dev build (commit ${shortOf(after)}) is already ahead of ${GITHUB_BRANCH} — nothing changed.\x1b[0m`);
+			await pausePrompt();
+			return false;
+		} else {
+			console.log(`\n\x1b[31mERROR: Update finished, but HEAD is now ${shortOf(after)} instead of ${shortOf(remoteSha)}. Nothing was restarted; check the checkout manually.\x1b[0m`);
+			await pausePrompt();
+			return false;
+		}
+	} else {
+		let hasGit = true;
+		try {
+			runFile(isWindows ? 'where' : 'which', ['git'], { stdio: 'ignore' });
+		} catch {
+			hasGit = false;
+		}
+		if (!hasGit) {
+			console.log(`\n\x1b[31mERROR: Updating a global install from git requires the "git" binary on PATH. Install git, or run without --dev to update via npm.\x1b[0m`);
+			await pausePrompt();
+			return false;
+		}
+		const tmpRoot = await fsPromises.mkdtemp(join(tmpdir(), 'cdds-git-update-'));
+		const cloneDir = join(tmpRoot, 'repo');
+		let installedSemver: string | null = null;
+		try {
+			console.log(`\nCloning ${GITHUB_REPO} at ${shortOf(remoteSha)}...`);
+			runFile('git', ['clone', '--quiet', `https://github.com/${GITHUB_REPO}.git`, cloneDir], { stdio: 'inherit', timeout: 0 });
+			runFile('git', ['-C', cloneDir, 'checkout', '--quiet', remoteSha], { stdio: 'inherit', timeout: 0 });
+			installedSemver = normalizeVersion(String(JSON.parse(await fsPromises.readFile(join(cloneDir, 'package.json'), 'utf8'))?.version ?? ''));
+			console.log(`Building with ${rtPref.kind}: ${rtPref.buildCommand.join(' ')}`);
+			runFile(rtPref.buildCommand[0], rtPref.buildCommand.slice(1), { stdio: 'inherit', timeout: 0, cwd: cloneDir });
+			const installCommand = rtPref.globalInstallCommand(cloneDir);
+			console.log(`Installing globally: ${installCommand.join(' ')}`);
+			runFile(installCommand[0], installCommand.slice(1), { stdio: 'inherit', timeout: 0 });
+		} finally {
+			await fsPromises.rm(tmpRoot, { recursive: true, force: true }).catch(() => {});
+		}
+		const verification = await verifyInstalledVersion(installedSemver || currentVersion);
+		if (!verification.ok) {
+			console.log(`\n\x1b[31mERROR: The installer finished, but the \`cdds\` available now reports ${verification.reported ? `v${verification.reported}` : 'no version'} instead of v${installedSemver || currentVersion}.\nThe package may have been installed into a different prefix than the \`cdds\` on your PATH. Nothing was restarted.\x1b[0m`);
+			await pausePrompt();
+			return false;
+		}
+		try {
+			writeGitHead(remoteSha);
+		} catch {}
+	}
+
+	console.log(`\n\x1b[32mSuccessfully updated to dev build ${shortOf(remoteSha)}! (verified)\x1b[0m`);
+	// Record the pre-update version so the next CLI start shows a one-time "updated" notice.
+	try {
+		writeLastSeenVersion(currentVersion);
+	} catch {}
+	await notifyUpdateApplied('git', shortOf(localSha), shortOf(remoteSha));
+	return true;
+};
+
 const checkForUpdates = async () => {
 	console.clear();
 	console.log('\x1b[34m\x1b[1m--- CDDS UPDATER ---\x1b[0m\n');
@@ -1949,258 +2385,88 @@ const checkForUpdates = async () => {
 	try {
 		const currentVersion = await getPackageVersion();
 
-		const registryController = new AbortController();
-		const registryTimer = setTimeout(() => registryController.abort(), 10000);
-		const response = await fetch('https://registry.npmjs.org/cloudflare-dynamic-dns-service/latest', { signal: registryController.signal }).finally(() => clearTimeout(registryTimer));
-		if (!response.ok) throw new Error(`HTTP ${response.status}`);
-		const latestData = (await response.json()) as any;
-		const latestVersion = latestData.version;
+		if (isDevMode()) {
+			const updated = await runGitUpdate(currentVersion);
+			if (!updated) return;
+		} else {
+			const registryController = new AbortController();
+			const registryTimer = setTimeout(() => registryController.abort(), 10000);
+			const response = await fetch('https://registry.npmjs.org/cloudflare-dynamic-dns-service/latest', { signal: registryController.signal }).finally(() => clearTimeout(registryTimer));
+			if (!response.ok) throw new Error(`HTTP ${response.status}`);
+			const latestData = (await response.json()) as any;
+			const latestVersion = latestData.version;
 
-		if (!isNewer(latestVersion, currentVersion)) {
-			console.log(`\x1b[32mYou are using the latest version (v${currentVersion}).\x1b[0m`);
-			await pausePrompt();
-			return;
-		}
+			if (!isNewer(latestVersion, currentVersion)) {
+				console.log(`\x1b[32mYou are using the latest version (v${currentVersion}).\x1b[0m`);
+				await pausePrompt();
+				return;
+			}
 
-		const scriptPath = (process.argv[1] || import.meta.url).toLowerCase();
-		let pmName = 'NPM';
-		let installCmd = `npm install -g cloudflare-dynamic-dns-service@${latestVersion}`;
+			const scriptPath = (process.argv[1] || import.meta.url).toLowerCase();
+			let pmName = 'NPM';
+			let installCmd = `npm install -g cloudflare-dynamic-dns-service@${latestVersion}`;
 
-		if (typeof (process.versions as any)?.bun !== 'undefined') {
-			pmName = 'Bun';
-			installCmd = `bun add -g cloudflare-dynamic-dns-service@${latestVersion}`;
-		} else if (typeof (globalThis as any).Deno !== 'undefined') {
-			pmName = 'Deno';
-			installCmd = `deno install -gf npm:cloudflare-dynamic-dns-service@${latestVersion}`;
-		} else if (scriptPath.includes('.yarn') || scriptPath.includes('yarn')) {
-			pmName = 'Yarn';
-			installCmd = `yarn global add cloudflare-dynamic-dns-service@${latestVersion}`;
-		} else if (scriptPath.includes('.pnpm') || scriptPath.includes('pnpm')) {
-			pmName = 'pnpm';
-			installCmd = `pnpm add -g cloudflare-dynamic-dns-service@${latestVersion}`;
-		}
+			if (typeof (process.versions as any)?.bun !== 'undefined') {
+				pmName = 'Bun';
+				installCmd = `bun add -g cloudflare-dynamic-dns-service@${latestVersion}`;
+			} else if (typeof (globalThis as any).Deno !== 'undefined') {
+				pmName = 'Deno';
+				installCmd = `deno install -gf npm:cloudflare-dynamic-dns-service@${latestVersion}`;
+			} else if (scriptPath.includes('.yarn') || scriptPath.includes('yarn')) {
+				pmName = 'Yarn';
+				installCmd = `yarn global add cloudflare-dynamic-dns-service@${latestVersion}`;
+			} else if (scriptPath.includes('.pnpm') || scriptPath.includes('pnpm')) {
+				pmName = 'pnpm';
+				installCmd = `pnpm add -g cloudflare-dynamic-dns-service@${latestVersion}`;
+			}
 
-		// Fallback check: if NPM is selected but not installed, try to use Bun if available
-		if (pmName === 'NPM') {
-			try {
-				runFile(isWindows ? 'where' : 'which', ['npm'], { stdio: 'ignore' });
-			} catch {
+			// Fallback check: if NPM is selected but not installed, try to use Bun if available
+			if (pmName === 'NPM') {
 				try {
-					runFile(isWindows ? 'where' : 'which', ['bun'], { stdio: 'ignore' });
-					pmName = 'Bun';
-					installCmd = `bun add -g cloudflare-dynamic-dns-service@${latestVersion}`;
-				} catch {}
-			}
-		}
-
-		console.log(`\n\x1b[33mNew version available! v${currentVersion} \u2192 v${latestVersion}\x1b[0m`);
-		console.log(`Detected package manager: ${pmName}\n`);
-
-		const action = await selectPrompt(`Would you like to upgrade to v${latestVersion} now?`, [
-			{ label: 'Yes, upgrade now', value: 'yes' },
-			{ label: 'No, maybe later', value: 'no' },
-		]);
-
-		if (action === 'no') {
-			console.log(`\n\x1b[33mUpgrade skipped.\x1b[0m`);
-			return;
-		}
-
-		console.log(`\nRunning: ${installCmd}`);
-		const [installBin, ...installArgs] = installCmd.split(' ');
-		runFile(installBin, installArgs, { stdio: 'inherit', timeout: 0 });
-
-		const verification = await verifyInstalledVersion(latestVersion);
-		if (!verification.ok) {
-			console.log(`\n\x1b[31mERROR: The installer finished, but the \`cdds\` available now reports ${verification.reported ? `v${verification.reported}` : 'no version'} instead of v${latestVersion}.\nThe package may have been installed into a different prefix than the \`cdds\` on your PATH. Nothing was restarted.\nTo fix it manually, run: ${installCmd}\x1b[0m`);
-			await pausePrompt();
-			return;
-		}
-		console.log(`\n\x1b[32mSuccessfully upgraded to v${latestVersion}! (verified: cdds now reports v${verification.reported})\x1b[0m`);
-		// Record the pre-upgrade version so the next CLI start shows a one-time "updated" notice.
-		try {
-			writeLastSeenVersion(currentVersion);
-		} catch {}
-
-		// --- Detect running services (split by permission access) ---
-		type RunningService = { label: string; restart: () => void | Promise<void> };
-		const restartable: RunningService[] = []; // user has permission
-		const locked: string[] = []; // running but no permission
-
-		// Built-in Daemon — restart means stop the old process AND spawn a new one.
-		try {
-			if (await fileExists(getPidFile())) {
-				const pid = parseInt(await fsPromises.readFile(getPidFile(), 'utf8'), 10);
-				if (pid && !isNaN(pid) && isCddsProcess(pid)) {
-					restartable.push({
-						label: 'Built-in Daemon',
-						restart: async () => {
-							await stopProcess(pid);
-							const newPid = spawnDaemonProcess();
-							await fsPromises.writeFile(getPidFile(), newPid.toString(), 'utf8');
-						},
-					});
+					runFile(isWindows ? 'where' : 'which', ['npm'], { stdio: 'ignore' });
+				} catch {
+					try {
+						runFile(isWindows ? 'where' : 'which', ['bun'], { stdio: 'ignore' });
+						pmName = 'Bun';
+						installCmd = `bun add -g cloudflare-dynamic-dns-service@${latestVersion}`;
+					} catch {}
 				}
 			}
-		} catch (err: any) {
-			debugLog(`Built-in daemon check failed: ${err.message}`);
-		}
 
-		// PM2 — no elevated privileges needed
-		if (isPM2Available()) {
+			console.log(`\n\x1b[33mNew version available! v${currentVersion} \u2192 v${latestVersion}\x1b[0m`);
+			console.log(`Detected package manager: ${pmName}\n`);
+
+			const action = await selectPrompt(`Would you like to upgrade to v${latestVersion} now?`, [
+				{ label: 'Yes, upgrade now', value: 'yes' },
+				{ label: 'No, maybe later', value: 'no' },
+			]);
+
+			if (action === 'no') {
+				console.log(`\n\x1b[33mUpgrade skipped.\x1b[0m`);
+				return;
+			}
+
+			console.log(`\nRunning: ${installCmd}`);
+			const [installBin, ...installArgs] = installCmd.split(' ');
+			runFile(installBin, installArgs, { stdio: 'inherit', timeout: 0 });
+
+			const verification = await verifyInstalledVersion(latestVersion);
+			if (!verification.ok) {
+				console.log(`\n\x1b[31mERROR: The installer finished, but the \`cdds\` available now reports ${verification.reported ? `v${verification.reported}` : 'no version'} instead of v${latestVersion}.\nThe package may have been installed into a different prefix than the \`cdds\` on your PATH. Nothing was restarted.\nTo fix it manually, run: ${installCmd}\x1b[0m`);
+				await pausePrompt();
+				return;
+			}
+			console.log(`\n\x1b[32mSuccessfully upgraded to v${latestVersion}! (verified: cdds now reports v${verification.reported})\x1b[0m`);
+			// Record the pre-upgrade version so the next CLI start shows a one-time "updated" notice.
 			try {
-				const PM2_SVC = 'Cloudflare-Dynamic-DNS-Service';
-				const raw = runPm2(['jlist'], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
-				const list = JSON.parse(raw) as any[];
-				const cddsProc = list.find((p: any) => p.name === PM2_SVC && p.pm2_env?.status === 'online');
-				if (cddsProc) {
-					restartable.push({
-						label: 'PM2 Service',
-						restart: () => {
-							runPm2(['restart', PM2_SVC], { stdio: 'ignore' });
-						},
-					});
-				}
-			} catch (err: any) {
-				debugLog(`PM2 check failed: ${err.message}`);
-			}
+				writeLastSeenVersion(currentVersion);
+				// Files no longer match any previously recorded dev commit.
+				clearGitHead();
+			} catch {}
+			await notifyUpdateApplied('npm', currentVersion, latestVersion);
 		}
 
-		// Systemd
-		if (isSystemdAvailable()) {
-			try {
-				const SYSTEMD_SVC = 'cloudflare-dynamic-dns-service';
-				const out = runFile('systemctl', ['is-active', SYSTEMD_SVC], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 })
-					.toString()
-					.trim();
-				if (out === 'active') {
-					if (_isRoot) {
-						restartable.push({
-							label: 'Systemd Service',
-							restart: () => {
-								runFile('systemctl', ['restart', SYSTEMD_SVC], { stdio: 'inherit' });
-							},
-						});
-					} else {
-						locked.push('Systemd Service (requires root)');
-					}
-				}
-			} catch (err: any) {
-				debugLog(`Systemd check failed: ${err.message}`);
-			}
-		}
-
-		// Windows Task Scheduler
-		if (isWindows) {
-			try {
-				const out = runFile('schtasks', ['/query', '/tn', TASK_NAME, '/fo', 'LIST'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).toString();
-				if (out.includes('Running') || out.includes('Ready')) {
-					if (_isAdmin) {
-						restartable.push({
-							label: 'Windows Task Scheduler',
-							restart: () => {
-								try {
-									runFile('schtasks', ['/end', '/tn', TASK_NAME], { stdio: 'ignore' });
-								} catch {}
-								runFile('schtasks', ['/run', '/tn', TASK_NAME], { stdio: 'ignore' });
-							},
-						});
-					} else {
-						locked.push('Windows Task Scheduler (requires Administrator)');
-					}
-				}
-			} catch (err: any) {
-				debugLog(`Windows Task Scheduler check failed: ${err.message}`);
-			}
-		}
-
-		// Launchd (macOS)
-		if (process.platform === 'darwin') {
-			const LAUNCHD_LBL = 'com.cdds.cloudflare-dynamic-dns-service';
-			try {
-				const out = runFile('launchctl', ['list', LAUNCHD_LBL], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 10000 }).toString();
-				if (out.includes('"PID"')) {
-					if (_isRoot) {
-						restartable.push({
-							label: 'Launchd Service (macOS)',
-							restart: () => {
-								try {
-									runFile('launchctl', ['stop', LAUNCHD_LBL], { stdio: 'ignore' });
-								} catch {}
-								runFile('launchctl', ['start', LAUNCHD_LBL], { stdio: 'ignore' });
-							},
-						});
-					} else {
-						locked.push('Launchd Service (requires root)');
-					}
-				}
-			} catch (err: any) {
-				debugLog(`Launchd check failed: ${err.message}`);
-			}
-		}
-
-		const totalDetected = restartable.length + locked.length;
-		if (totalDetected > 0) {
-			const restartableLines = restartable.map((s) => `  \x1b[33m•\x1b[0m ${s.label}`);
-			const lockedLines = locked.map((s) => `  \x1b[31m• ${s} — restart manually\x1b[0m`);
-
-			// Always show locked services as a warning BEFORE any interactive prompt
-			if (locked.length > 0) {
-				console.log(`\n\x1b[33m[!] The following services are running but cannot be restarted without elevated privileges:\x1b[0m\n${lockedLines.join('\n')}`);
-			}
-
-			if (restartable.length > 0) {
-				const restartableList = restartableLines.join('\n');
-				const promptHeader = `\nThe following services can be restarted now:\n${restartableList}\n\nWould you like to restart them?`;
-				const restartAction = await selectPrompt(promptHeader, [
-					{ label: 'Yes, restart now', value: 'yes' },
-					{ label: 'No, I will restart them manually', value: 'no' },
-				]);
-				if (restartAction === 'yes') {
-					console.clear();
-					for (const svc of restartable) {
-						try {
-							console.log(`Restarting ${svc.label}...`);
-							await svc.restart();
-							console.log(`\x1b[32m✓ ${svc.label} restarted.\x1b[0m`);
-						} catch (e: any) {
-							console.log(`\x1b[31m✗ Failed to restart ${svc.label}: ${e.message}\x1b[0m`);
-						}
-					}
-				}
-			}
-		}
-
-		const cliRestartAction = await selectPrompt('\nWould you like to restart the CLI to apply the update?', [
-			{ label: 'Yes, restart CLI now', value: 'yes' },
-			{ label: 'No, go back to main menu', value: 'no' },
-		]);
-
-		if (cliRestartAction === 'no') {
-			return;
-		}
-
-		console.log('\n\x1b[36mRestarting CDDS CLI to apply changes...\x1b[0m');
-		await new Promise((resolve) => setTimeout(resolve, 1000));
-		console.clear();
-
-		const { spawnSync } = await import('node:child_process');
-		const rt = detectRuntime();
-		const _execPath = rt.execPath;
-		const _args = rt.serviceArgs ? [...rt.serviceArgs.split(' '), process.argv[1]] : [process.argv[1]];
-		debugLog(`Spawning: ${_execPath} ${_args.join(' ')}`);
-
-		const child = spawnSync(_execPath, _args, { stdio: 'inherit' });
-
-		if (child.error) {
-			debugLog(new Error(`spawnSync error: ${child.error.message}`));
-			await pausePrompt();
-		} else if (child.status !== 0) {
-			debugLog(new Error(`Child exited with status ${child.status}`));
-			await pausePrompt();
-		}
-
-		process.exit(0);
+		await offerRestartsAfterUpgrade();
 	} catch (err: any) {
 		console.error(`\x1b[31mFailed to check for updates: ${err.message}\x1b[0m`);
 		await pausePrompt();
@@ -2619,6 +2885,13 @@ const main = async () => {
 			continue;
 		}
 
+		const devArgIndex = process.argv.findIndex((arg) => arg === '--dev');
+		if (devArgIndex !== -1) {
+			process.env.CDDS_DEV_MODE = 'true';
+			process.argv.splice(devArgIndex, 1);
+			continue;
+		}
+
 		break;
 	}
 
@@ -2874,14 +3147,14 @@ const main = async () => {
 		}
 		return;
 	} else if (command === 'version' || command === '--version' || command === '-v') {
-		console.log(`v${await getPackageVersion()}`);
+		console.log(`v${await getDisplayVersion()}`);
 		return;
 	} else if (command === 'upgrade') {
 		await checkForUpdates();
 		return;
 	} else if (command === 'help' || command === '--help' || command === '-h') {
 		console.log(`
-Cloudflare Dynamic DNS Service v${await getPackageVersion()}
+Cloudflare Dynamic DNS Service v${await getDisplayVersion()}
 
 Usage:
 
@@ -2902,6 +3175,7 @@ Global options (may be placed before or after the command):
   --debug, -d       Enable debug logging for the CLI
   --dry-run         (with "start") Log DNS changes without calling the Cloudflare API
   --allow-multiple  (with "start") Run even if another CDDS instance is already running
+  --dev             Dev mode: "upgrade" tracks the latest git commit instead of npm releases
 `);
 		return;
 	}
@@ -2975,9 +3249,10 @@ Global options (may be placed before or after the command):
 
 			const rt = detectRuntime();
 			const sudoTag = rt.isSudo ? ' \x1b[32m[SUDO]\x1b[0m' : '';
+			const devTag = isDevMode() ? ' \x1b[36m[DEV]\x1b[0m' : '';
 			const sudoWarning = rt.isSudo && !existingConfig ? `\x1b[33m[!] WARNING: Sudo detected but config was not found.\n    If you rely on local environment variables (like CDDS_ENV_PATH), they may have been wiped.\n    Recommendation: Use "sudo -E cdds" to preserve them.\x1b[0m\n\n` : '';
 
-			const header = updateNotice + `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service v${await getPackageVersion()}\x1b[0m${debugTag}${sudoTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
+			const header = updateNotice + `\x1b[34m\x1b[1mCloudflare Dynamic DNS Service v${await getDisplayVersion()}\x1b[0m${debugTag}${sudoTag}${devTag}\n` + configPathStr + '\n' + sudoWarning + 'Select an action:';
 			updateNotice = '';
 			const action = await selectPrompt(header, menuItems);
 			if (action === 'exit') break;

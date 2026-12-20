@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, renameSync, unlinkSync, mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { resolve, dirname } from "node:path";
 
 /** Toggleable log categories (each log record belongs to exactly one). */
@@ -250,6 +251,92 @@ export function readLastSeenVersion(stateDir: string = getCliStateDir()): string
 export function writeLastSeenVersion(version: string, stateDir: string = getCliStateDir()): void {
   mkdirSync(stateDir, { recursive: true });
   writeFileSync(getLastSeenVersionPath(stateDir), normalizeVersion(version) + "\n", "utf8");
+}
+
+/** Shorten a full commit SHA for display/notifications: lowercase, first 7 chars. Returns null for non-hex input. */
+export function shortCommitHash(full: string): string | null {
+  const v = full.trim().toLowerCase();
+  return /^[0-9a-f]{7,64}$/.test(v) ? v.slice(0, 7) : null;
+}
+
+/** Marker with the full commit SHA of the last dev (git) update, for installs without a .git directory. */
+export function getGitHeadPath(stateDir: string = getCliStateDir()): string {
+  return resolve(stateDir, "git-head");
+}
+
+export function readGitHead(stateDir: string = getCliStateDir()): string | null {
+  try {
+    const v = readFileSync(getGitHeadPath(stateDir), "utf8").trim().toLowerCase();
+    return /^[0-9a-f]{7,64}$/.test(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeGitHead(fullSha: string, stateDir: string = getCliStateDir()): void {
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(getGitHeadPath(stateDir), fullSha.trim().toLowerCase() + "\n", "utf8");
+}
+
+export function clearGitHead(stateDir: string = getCliStateDir()): void {
+  try {
+    unlinkSync(getGitHeadPath(stateDir));
+  } catch {}
+}
+
+/** Marker of the last update notification actually delivered (e.g. "npm:1.24.0" or "git:874aae5"), used to avoid endpoint spam. */
+export function getLastNotifiedUpdatePath(stateDir: string = getCliStateDir()): string {
+  return resolve(stateDir, "last-notified-update");
+}
+
+export function readLastNotifiedUpdate(stateDir: string = getCliStateDir()): string | null {
+  try {
+    const v = readFileSync(getLastNotifiedUpdatePath(stateDir), "utf8").trim();
+    return v || null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLastNotifiedUpdate(key: string, stateDir: string = getCliStateDir()): void {
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(getLastNotifiedUpdatePath(stateDir), key.trim() + "\n", "utf8");
+}
+
+export type PreferredRuntimeKind = "bun" | "node" | "deno";
+
+export interface PreferredRuntime {
+  kind: PreferredRuntimeKind;
+  /** Command (argv) that builds the project inside a checkout directory. */
+  buildCommand: string[];
+  /** Command (argv) that installs a prepared project folder globally. */
+  globalInstallCommand: (dir: string) => string[];
+}
+
+function hasBinary(name: string): boolean {
+  try {
+    execFileSync(process.platform === "win32" ? "where" : "which", [name], { stdio: "ignore", timeout: 5000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pick the best available runtime for build/install operations, in preference
+ * order bun > node > deno (best to worst). Returns null when none is on PATH.
+ */
+export function detectPreferredRuntime(): PreferredRuntime | null {
+  if (hasBinary("bun")) {
+    return { kind: "bun", buildCommand: ["bun", "run", "build"], globalInstallCommand: (dir) => ["bun", "add", "-g", dir] };
+  }
+  if (hasBinary("node")) {
+    return { kind: "node", buildCommand: ["npm", "run", "build"], globalInstallCommand: (dir) => ["npm", "install", "-g", dir] };
+  }
+  if (hasBinary("deno")) {
+    return { kind: "deno", buildCommand: ["deno", "run", "--allow-all", "npm:tsdown"], globalInstallCommand: (dir) => ["deno", "install", "-g", "--allow-all", "--name", "cdds", resolve(dir, "dist", "cli.js")] };
+  }
+  return null;
 }
 
 function unquoteValue(raw: string): string {
