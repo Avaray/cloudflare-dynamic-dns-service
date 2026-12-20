@@ -577,9 +577,19 @@ const pausePrompt = async (ms: number = 1500) => {
 	return new Promise<void>((resolve) => setTimeout(resolve, ms));
 };
 
-/** Block until Enter so menu views showing output stay readable. */
+/** Block until Enter so menu views showing output stay readable. Deliberately
+ * does not go through selectPrompt: its full-screen render would erase the
+ * output the user is supposed to read. */
 const pressEnterToReturn = async (): Promise<void> => {
-	await selectPrompt('Press Enter to return to main menu', [{ label: 'Return', value: 'menu' }]);
+	await new Promise<void>((resolve) => {
+		process.stdin.resume();
+		const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+		rl.on('close', () => resolve());
+		rl.question('\nPress Enter to return to main menu...', () => {
+			rl.close();
+			resolve();
+		});
+	});
 };
 
 // Check if the current process has Windows Administrator privileges
@@ -1099,7 +1109,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	} catch (e: any) {
 		console.log(`\x1b[31m\nConfiguration is invalid, not saving: ${e.message}\x1b[0m`);
 		console.log(`\x1b[90mFix the value above (re-run the wizard) — your existing configuration file was left unchanged.\x1b[0m`);
-		await selectPrompt('Press Enter to return to main menu', [{ label: 'Return', value: 'menu' }]);
+		await pressEnterToReturn();
 		return 'menu';
 	}
 
@@ -1125,7 +1135,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 	} catch (e: any) {
 		console.log(`\x1b[31m\nFailed to save configuration file: ${e.message}\x1b[0m`);
 		console.log(`Please check if you have write permissions to: ${envPath}`);
-		await selectPrompt('Press Enter to return to main menu', [{ label: 'Return', value: 'menu' }]);
+		await pressEnterToReturn();
 		return 'menu';
 	}
 };

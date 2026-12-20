@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Wizard — Ctrl+Left/Right navigation commits the current field**: Jumping between wizard steps with Ctrl+←/→ now saves the field being left exactly as if Enter had been pressed (typed text, masked secret input, highlighted selection, and the log-category toggle set as displayed). Previously navigation discarded the in-progress value and the destination step showed the old one.
+- **Menu views — output no longer erased before reading**: View current configuration, Check configuration and Show logs printed their output and then immediately cleared the screen with the return prompt, so nothing appeared to happen. The press-Enter prompt now uses a plain readline question that leaves the printed output on screen above it.
 
 ### Changed
 
