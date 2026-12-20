@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [1.23.0] - 2026-12-20
+
+### Added
+
+- **Logs submenu — real-time follow and wipe**: The main-menu **Logs** entry now opens a submenu with Show logs (snapshot), Show logs (real time) (live follow of the log file or systemd journal that returns to the menu on Ctrl+C instead of terminating the CLI), Wipe logs (truncates the log file after an explicit confirmation), and Go Back.
 
 ### Fixed
 
@@ -27,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Interactive menu — config view, check, logs and test notification**: The main menu now lists, in order: configuration wizard, **View current configuration** (masked `.env` preview), **Check configuration** (same probes as `cdds check`), **Logs** submenu (Show logs snapshot, Show logs (real time) live follow that returns to the menu on Ctrl+C, Wipe logs truncating the log file after confirmation), **Send test notification** (sends a test payload to the configured endpoint; hidden entirely when no endpoint is configured, as is View current configuration when no config exists), daemon and platform service managers, update check and exit. `runCheck`/`runLogs` now return exit codes instead of terminating the process so menu views can return to the menu; `cdds logs --systemd` no longer opens a pager (`journalctl --no-pager`).
+- **Interactive menu — config view, check, logs and test notification**: The main menu now lists, in order: configuration wizard, **View current configuration** (masked `.env` preview), **Check configuration** (same probes as `cdds check`), **Show logs** (same as `cdds logs`), **Send test notification** (sends a test payload to the configured endpoint; hidden entirely when no endpoint is configured, as is View current configuration when no config exists), daemon and platform service managers, update check and exit. `runCheck`/`runLogs` now return exit codes instead of terminating the process so menu views can return to the menu; `cdds logs --systemd` no longer opens a pager (`journalctl --no-pager`).
 - **Slack and Telegram log endpoints**: Endpoint URLs for Slack (`hooks.slack.com/...`, plain `text` payload) and Telegram (`api.telegram.org/bot<token>/sendMessage`, with optional `?chat_id=`) now get native payloads alongside Discord; other URLs keep the generic JSON payload. Payload construction is shared between the daemon and the menu test notification.
 
 ### Fixed
