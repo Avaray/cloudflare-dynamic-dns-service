@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Interactive menu — config view, check, logs and test notification**: The main menu now lists, in order: configuration wizard, **View current configuration** (masked `.env` preview), **Check configuration** (same probes as `cdds check`), **Show logs** (same as `cdds logs`), **Send test notification** (sends a test payload to the configured endpoint; hidden entirely when no endpoint is configured, as is View current configuration when no config exists), daemon and platform service managers, update check and exit. `runCheck`/`runLogs` now return exit codes instead of terminating the process so menu views can return to the menu; `cdds logs --systemd` no longer opens a pager (`journalctl --no-pager`).
 - **Slack and Telegram log endpoints**: Endpoint URLs for Slack (`hooks.slack.com/...`, plain `text` payload) and Telegram (`api.telegram.org/bot<token>/sendMessage`, with optional `?chat_id=`) now get native payloads alongside Discord; other URLs keep the generic JSON payload. Payload construction is shared between the daemon and the menu test notification.
 
+### Fixed
+
+- **Wizard — Ctrl+Left/Right navigation commits the current field**: Jumping between wizard steps with Ctrl+←/→ now saves the field being left exactly as if Enter had been pressed (typed text, masked secret input, highlighted selection, and the log-category toggle set as displayed). Previously navigation discarded the in-progress value and the destination step showed the old one.
+
 ### Changed
 
 - **Wizard — disabled categories are dimmed**: In the per-output category toggle lists, categories switched OFF render dimmed (gray) so the active set is scannable at a glance; the highlighted item stays fully visible.

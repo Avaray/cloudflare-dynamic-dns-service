@@ -267,6 +267,13 @@ const clearScreen = () => {
 	process.stdout.write('\x1Bc');
 };
 
+/** Navigation rejection carrying the field's current value so the wizard can commit it (as if Enter was pressed) before jumping. */
+const navError = (direction: 'BACK' | 'FORWARD', value: string): Error & { value: string } => {
+	const e: any = new Error(direction);
+	e.value = value;
+	return e;
+};
+
 const textPrompt = (question: string, defaultValue: string = '', allowSaveAction: boolean = false, secret: boolean = false): Promise<string> => {
 	return new Promise((resolve, reject) => {
 		let currentDefault = defaultValue;
@@ -322,12 +329,12 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 				}
 				if (allowSaveAction && key.ctrl && key.name === 'left') {
 					cleanupMasked();
-					reject(new Error('BACK'));
+					reject(navError('BACK', maskedValue.trim() || currentDefault));
 					return;
 				}
 				if (allowSaveAction && key.ctrl && key.name === 'right') {
 					cleanupMasked();
-					reject(new Error('FORWARD'));
+					reject(navError('FORWARD', maskedValue.trim() || currentDefault));
 					return;
 				}
 				if (allowSaveAction && key.ctrl && key.name === 'r') {
@@ -406,13 +413,15 @@ const textPrompt = (question: string, defaultValue: string = '', allowSaveAction
 					rl.close();
 					reject(new Error('SAVE_AND_RETURN'));
 				} else if (allowSaveAction && key.ctrl && key.name === 'left') {
+					const navValue = rl.line?.trim() || currentDefault;
 					process.stdin.removeListener('keypress', onKeyPress);
 					rl.close();
-					reject(new Error('BACK'));
+					reject(navError('BACK', navValue));
 				} else if (allowSaveAction && key.ctrl && key.name === 'right') {
+					const navValue = rl.line?.trim() || currentDefault;
 					process.stdin.removeListener('keypress', onKeyPress);
 					rl.close();
-					reject(new Error('FORWARD'));
+					reject(navError('FORWARD', navValue));
 				} else if (allowSaveAction && key.ctrl && key.name === 'r') {
 					// Reset this field to its default value (discards typed input).
 					process.stdin.removeListener('keypress', onKeyPress);
@@ -501,10 +510,10 @@ const selectPrompt = (question: string, items: SelectItem[], defaultIndex: numbe
 				reject(new Error('SAVE_AND_RETURN'));
 			} else if (allowSaveAction && key.ctrl && key.name === 'left') {
 				cleanup();
-				reject(new Error('BACK'));
+				reject(navError('BACK', items[selectedIndex].value));
 			} else if (allowSaveAction && key.ctrl && key.name === 'right') {
 				cleanup();
-				reject(new Error('FORWARD'));
+				reject(navError('FORWARD', items[selectedIndex].value));
 			} else if (allowSaveAction && key.ctrl && key.name === 'r') {
 				// Reset selection to the prompt's initial (default) item; onReset
 				// lets callers with extra state (log categories) restore that too.
@@ -658,6 +667,8 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		condition?: () => boolean;
 		action: () => Promise<void>;
 		onSkip?: () => void;
+		// Apply the value carried by a Ctrl+Left/Right jump, as if Enter was pressed.
+		commitNav?: (value: string) => void;
 	};
 
 	// Master logging switch state: on when any sink is enabled in the
@@ -674,14 +685,27 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		let cursor = 0;
 		for (;;) {
 			const options: Array<{ label: string; value: string; dim?: boolean }> = [{ label: 'Done', value: '__done' }, ...LOG_CATEGORIES.map((c) => ({ label: `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`, value: c, dim: !enabled.has(c) }))];
-			const choice = await selectPrompt(`${title}: toggle categories ON/OFF, then Done`, options, cursor, true, () => {
-				// Ctrl+R: restore the toggle set from when this step was entered.
-				enabled = new Set(initial);
-				LOG_CATEGORIES.forEach((c, i) => {
-					options[i + 1].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
-					options[i + 1].dim = !enabled.has(c);
+			let choice: string;
+			try {
+				choice = await selectPrompt(`${title}: toggle categories ON/OFF, then Done`, options, cursor, true, () => {
+					// Ctrl+R: restore the toggle set from when this step was entered.
+					enabled = new Set(initial);
+					LOG_CATEGORIES.forEach((c, i) => {
+						options[i + 1].label = `${CATEGORY_LABELS[c]} [${enabled.has(c) ? 'ON' : 'OFF'}]`;
+						options[i + 1].dim = !enabled.has(c);
+					});
 				});
-			});
+			} catch (e: any) {
+				// Ctrl+Left/Right jump: the field's current value is the toggle
+				// set as displayed (Enter/Space are the toggle actions, a jump
+				// must not flip the highlighted item again). Hand the set to
+				// the step's commitNav (encoded comma-joined).
+				if (e.message === 'BACK' || e.message === 'FORWARD') {
+					if (e.message === 'FORWARD' && e.value === '__done') return enabled;
+					throw navError(e.message, [...enabled].join(','));
+				}
+				throw e;
+			}
 			if (choice === '__done') break;
 			if (enabled.has(choice)) enabled.delete(choice);
 			else enabled.add(choice);
@@ -694,6 +718,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		{
 			action: async () => {
 				apiKey = await textPrompt('Cloudflare API Key / Token:', apiKey, true, true);
+			},
+			commitNav: (v) => {
+				apiKey = v;
 			},
 		},
 		{
@@ -709,11 +736,17 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					true,
 				);
 			},
+			commitNav: (v) => {
+				apiKeyTypeChoice = v;
+			},
 		},
 		{
 			condition: () => resolveApiKeyType(apiKey, apiKeyTypeChoice) === 'key',
 			action: async () => {
 				email = await textPrompt('Cloudflare Email (required for Global API Key):', email, true);
+			},
+			commitNav: (v) => {
+				email = v;
 			},
 			onSkip: () => {
 				email = '';
@@ -723,20 +756,32 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			action: async () => {
 				targets = await textPrompt('Targets (comma separated, e.g. sub.domain.com):', targets, true);
 			},
+			commitNav: (v) => {
+				targets = v;
+			},
 		},
 		{
 			action: async () => {
 				zoneId = await textPrompt('Zone ID (Optional, leave empty for auto-discover):', zoneId, true);
+			},
+			commitNav: (v) => {
+				zoneId = v;
 			},
 		},
 		{
 			action: async () => {
 				ttl = await textPrompt('TTL in seconds:', ttl, true);
 			},
+			commitNav: (v) => {
+				ttl = v;
+			},
 		},
 		{
 			action: async () => {
 				interval = await textPrompt('Check interval in minutes:', interval, true);
+			},
+			commitNav: (v) => {
+				interval = v;
 			},
 		},
 		{
@@ -752,6 +797,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					true,
 				)) as any;
 			},
+			commitNav: (v) => {
+				ipType = v as any;
+			},
 		},
 		{
 			action: async () => {
@@ -765,6 +813,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					true,
 				);
 			},
+			commitNav: (v) => {
+				proxied = v;
+			},
 		},
 		{
 			action: async () => {
@@ -777,6 +828,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					masterLogs === 'true' ? 0 : 1,
 					true,
 				);
+			},
+			commitNav: (v) => {
+				masterLogs = v;
 			},
 		},
 		{
@@ -792,6 +846,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					true,
 				);
 			},
+			commitNav: (v) => {
+				logConsole = v;
+			},
 			onSkip: () => {
 				// Master switch off: nothing logs anywhere downstream.
 				logConsole = 'false';
@@ -803,6 +860,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			condition: () => masterLogs === 'true' && logConsole === 'true',
 			action: async () => {
 				consoleCategoriesEnabled = await promptCategoryToggles('Console log categories', consoleCategoriesEnabled);
+			},
+			commitNav: (v) => {
+				consoleCategoriesEnabled = new Set(v ? v.split(',').filter(Boolean) : []);
 			},
 		},
 		{
@@ -818,11 +878,17 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					true,
 				);
 			},
+			commitNav: (v) => {
+				logFile = v;
+			},
 		},
 		{
 			condition: () => masterLogs === 'true' && logFile !== 'false',
 			action: async () => {
 				fileCategoriesEnabled = await promptCategoryToggles('File log categories', fileCategoriesEnabled);
+			},
+			commitNav: (v) => {
+				fileCategoriesEnabled = new Set(v ? v.split(',').filter(Boolean) : []);
 			},
 		},
 		{
@@ -831,11 +897,17 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 				logEndpoint = await textPrompt('Send logs to HTTP Endpoint URL (leave empty to disable):', logEndpoint === 'false' ? '' : logEndpoint, true, true);
 				if (!logEndpoint) logEndpoint = 'false';
 			},
+			commitNav: (v) => {
+				logEndpoint = v || 'false';
+			},
 		},
 		{
 			condition: () => masterLogs === 'true' && logEndpoint !== 'false',
 			action: async () => {
 				endpointCategoriesEnabled = await promptCategoryToggles('Endpoint log categories', endpointCategoriesEnabled);
+			},
+			commitNav: (v) => {
+				endpointCategoriesEnabled = new Set(v ? v.split(',').filter(Boolean) : []);
 			},
 		},
 		{
@@ -843,11 +915,17 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 			action: async () => {
 				discordUsername = await textPrompt('Discord bot username:', discordUsername, true);
 			},
+			commitNav: (v) => {
+				discordUsername = v;
+			},
 		},
 		{
 			condition: () => masterLogs === 'true' && logEndpoint !== 'false' && logEndpoint.includes('discord.com/api/webhooks'),
 			action: async () => {
 				discordMessageFormat = await textPrompt('Discord message format (variables: {level}, {tag}, {timestamp}, {message}):', discordMessageFormat, true);
+			},
+			commitNav: (v) => {
+				discordMessageFormat = v;
 			},
 		},
 		{
@@ -863,6 +941,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					true,
 				);
 			},
+			commitNav: (v) => {
+				systemdMode = v;
+			},
 		},
 		{
 			condition: () => process.env.CDDS_DEBUG === 'true',
@@ -877,11 +958,17 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					true,
 				);
 			},
+			commitNav: (v) => {
+				logFormat = v;
+			},
 		},
 		{
 			condition: () => process.env.CDDS_DEBUG === 'true',
 			action: async () => {
 				logMaxLines = await textPrompt('Max log lines (before rotation):', logMaxLines, true);
+			},
+			commitNav: (v) => {
+				logMaxLines = v;
 			},
 		},
 		{
@@ -896,6 +983,9 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 					debugMode === 'true' ? 0 : 1,
 					true,
 				);
+			},
+			commitNav: (v) => {
+				debugMode = v;
 			},
 		},
 	];
@@ -920,13 +1010,18 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 				direction = 1;
 				currentStep++;
 			} catch (e: any) {
-				if (e.message === 'BACK') {
-					direction = -1;
-					currentStep--;
-					if (currentStep < 0) currentStep = 0;
-				} else if (e.message === 'FORWARD') {
-					direction = 1;
-					currentStep++;
+				if (e.message === 'BACK' || e.message === 'FORWARD') {
+					// Commit the jumped-from field's current value (as if Enter
+					// was pressed) before moving, so navigation never loses input.
+					if (typeof e.value === 'string') step.commitNav?.(e.value);
+					if (e.message === 'BACK') {
+						direction = -1;
+						currentStep--;
+						if (currentStep < 0) currentStep = 0;
+					} else {
+						direction = 1;
+						currentStep++;
+					}
 				} else {
 					throw e; // SAVE_AND_RETURN or other fatal errors
 				}
