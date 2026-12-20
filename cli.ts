@@ -814,7 +814,7 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		{
 			action: async () => {
 				proxied = await selectPrompt(
-					'Enable Cloudflare Proxy (Orange Cloud)?',
+					'Enable Cloudflare Proxy (Orange Cloud)?\n\x1b[33mWarning: enabling the proxy may cause problems connecting via SSH — Cloudflare does not forward arbitrary TCP services (such as SSH) to the origin, so SSH to this hostname may break or behave unexpectedly.\x1b[0m',
 					[
 						{ label: 'Yes', value: 'true' },
 						{ label: 'No', value: 'false' },
