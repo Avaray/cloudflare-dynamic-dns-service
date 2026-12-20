@@ -54,6 +54,115 @@ export function buildEndpointPayload(endpoint: string, msg: { level: string; tag
   return { kind, payload: { timestamp: msg.timestamp, level: msg.level.toUpperCase(), tag: msg.tag, message: msg.message } };
 }
 
+export interface EndpointLogRecord {
+  level: string;
+  tag: string;
+  timestamp: string;
+  message: string;
+  category?: string;
+}
+
+/** Coalesce consecutive identical records into `×N` summary lines and cap the total size, counting overflow records as suppressed. */
+export function formatEndpointBatch(records: EndpointLogRecord[], suppressed: number, maxChars: number): string {
+  const runs: Array<{ record: EndpointLogRecord; count: number }> = [];
+  for (const record of records) {
+    const last = runs[runs.length - 1];
+    if (last && last.record.level === record.level && last.record.tag === record.tag && last.record.message === record.message) last.count++;
+    else runs.push({ record, count: 1 });
+  }
+  const lines: string[] = [];
+  let hidden = suppressed;
+  let length = 0;
+  for (const run of runs) {
+    const line = `[${run.record.timestamp}] [${run.record.level.toUpperCase()}] [${run.record.tag}] ${run.record.message}` + (run.count > 1 ? ` (×${run.count})` : "");
+    if (length + line.length + 1 > maxChars) {
+      hidden += run.count;
+      continue;
+    }
+    lines.push(line);
+    length += line.length + 1;
+  }
+  if (hidden > 0) lines.push(`… and ${hidden} more record(s) suppressed (endpoint buffer overflow)`);
+  return lines.join("\n");
+}
+
+/**
+ * Buffers endpoint-bound log records and flushes them as one combined POST per
+ * window instead of one POST per record (endpoint spam / rate-limit guard).
+ * Records in immediate categories (default: errors, ip_change) flush the whole
+ * pending batch right away; a full buffer drops newest records, counted as
+ * suppressed and reported in the next flush. File/console sinks are unaffected.
+ */
+export class EndpointBatcher {
+  private buffer: EndpointLogRecord[] = [];
+  private suppressed = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private readonly maxRecords: number;
+  private readonly maxChars: number;
+  private readonly immediateCategories: ReadonlySet<string>;
+  private readonly send: (text: string, first: EndpointLogRecord) => Promise<void>;
+  private readonly onError?: (e: unknown) => void;
+  readonly windowMs: number;
+
+  constructor(opts: { windowMs: number; maxRecords?: number; maxChars?: number; immediateCategories?: string[]; send: (text: string, first: EndpointLogRecord) => Promise<void>; onError?: (e: unknown) => void }) {
+    this.windowMs = Math.max(0, opts.windowMs);
+    this.maxRecords = opts.maxRecords ?? 200;
+    this.maxChars = opts.maxChars ?? 1800;
+    this.immediateCategories = new Set(opts.immediateCategories ?? ["errors", "ip_change"]);
+    this.send = opts.send;
+    this.onError = opts.onError;
+  }
+
+  start(): void {
+    if (this.timer || this.windowMs <= 0) return;
+    this.timer = setInterval(() => {
+      void this.flush();
+    }, this.windowMs);
+    (this.timer as { unref?: () => void }).unref?.();
+  }
+
+  stop(): void {
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  get pendingCount(): number {
+    return this.buffer.length;
+  }
+
+  /** Queue one record; immediate categories (and zero-window mode) flush right away. */
+  async push(record: EndpointLogRecord): Promise<void> {
+    if (this.windowMs <= 0) {
+      await this.deliver([record], 0);
+      return;
+    }
+    if (this.buffer.length >= this.maxRecords) this.suppressed++;
+    else this.buffer.push(record);
+    if (record.category && this.immediateCategories.has(record.category)) await this.flush();
+  }
+
+  async flush(): Promise<void> {
+    if (this.buffer.length === 0 && this.suppressed === 0) return;
+    const records = this.buffer;
+    const suppressed = this.suppressed;
+    this.buffer = [];
+    this.suppressed = 0;
+    await this.deliver(records, suppressed);
+  }
+
+  private async deliver(records: EndpointLogRecord[], suppressed: number): Promise<void> {
+    if (records.length === 0 && suppressed === 0) return;
+    const text = formatEndpointBatch(records, suppressed, this.maxChars);
+    try {
+      await this.send(text, records[0] ?? { level: "info", tag: "SYSTEM", timestamp: "", message: "" });
+    } catch (e) {
+      this.onError?.(e);
+    }
+  }
+}
+
 export interface CloudflareConfig {
   apiKey: string;
   apiKeyType: "key" | "token";
@@ -75,6 +184,8 @@ export interface CloudflareConfig {
   logConsoleCategories?: LogCategory[];
   logFileCategories?: LogCategory[];
   logEndpointCategories?: LogCategory[];
+  /** Seconds between batched endpoint POSTs (0 = immediate per-record delivery). */
+  endpointBatchSeconds: number;
   proxied?: boolean;
   healthcheckUrl?: string;
   allowMultipleInstances?: boolean;
@@ -489,6 +600,7 @@ export function buildConfig(env: Record<string, string | undefined>, dryRun = fa
     logConsoleCategories: parseLogCategories(env.CDDS_LOG_CONSOLE_CATEGORIES),
     logFileCategories: parseLogCategories(env.CDDS_LOG_FILE_CATEGORIES),
     logEndpointCategories: parseLogCategories(env.CDDS_LOG_ENDPOINT_CATEGORIES) ?? legacyLogLevelToCategories(legacyEndpointLevel),
+    endpointBatchSeconds: parseNumberOrNaN(env.CDDS_ENDPOINT_BATCH_SECONDS, "60"),
     proxied: env.CDDS_PROXIED?.toLowerCase() === "true",
     healthcheckUrl: env.CDDS_HEALTHCHECK_URL?.trim() ? env.CDDS_HEALTHCHECK_URL.trim() : undefined,
     allowMultipleInstances: ["true", "1", "yes"].includes((env.CDDS_ALLOW_MULTIPLE_INSTANCES ?? "").toLowerCase()),
@@ -553,6 +665,9 @@ export function validateConfig(config: CloudflareConfig): void {
     } catch {
       throw new Error(`Invalid log endpoint URL: ${config.logEndpoint}`);
     }
+  }
+  if (!Number.isFinite(config.endpointBatchSeconds) || !Number.isInteger(config.endpointBatchSeconds) || config.endpointBatchSeconds < 0 || config.endpointBatchSeconds > 3600) {
+    throw new Error(`CDDS_ENDPOINT_BATCH_SECONDS must be an integer between 0 and 3600 (got: ${config.endpointBatchSeconds})`);
   }
   if (config.healthcheckUrl) {
     try {

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Endpoint batching (anti-spam)**: Log-endpoint records are now buffered and flushed as one combined POST per `CDDS_ENDPOINT_BATCH_SECONDS` window (default 60, 0 = legacy immediate per-record delivery). Consecutive identical records are coalesced into `×N` summary lines, the batch is size-capped with an overflow-suppressed footer, and `errors`/`ip_change` records flush the pending batch immediately. Pending records are flushed on shutdown. Console/file sinks are unaffected; per-endpoint category toggles still apply before batching.
+
 ---
 
 ## [1.24.0] - 2026-12-20

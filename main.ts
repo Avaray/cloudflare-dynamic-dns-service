@@ -2,7 +2,7 @@ import gip from "gip";
 import { promises as fsp, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { resolve, dirname } from "node:path";
-import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, buildEndpointPayload, getInstalledVersion, writeDaemonState, type CloudflareConfig, type LogCategory } from "./config.ts";
+import { applyEarlyEnvArg, loadDotEnv, buildConfig, validateConfig, getTargets, getLogDir, getEnvPath, formatTimestamp, LineBuffer, isCddsProcess, categoryEnabled, buildEndpointPayload, EndpointBatcher, getInstalledVersion, writeDaemonState, type CloudflareConfig, type LogCategory } from "./config.ts";
 
 applyEarlyEnvArg();
 loadDotEnv();
@@ -965,6 +965,28 @@ export async function startDaemon() {
       .catch(() => {});
   }
 
+  // Endpoint records are batched (one POST per window) to avoid channel spam
+  // and webhook rate limits; CDDS_ENDPOINT_BATCH_SECONDS=0 keeps the legacy
+  // immediate per-record delivery below.
+  const endpointBatcher =
+    config.logEndpoint && config.endpointBatchSeconds > 0
+      ? new EndpointBatcher({
+          windowMs: config.endpointBatchSeconds * 1000,
+          send: async (text, first) => {
+            const endpoint = config.logEndpoint as string;
+            const { payload } = buildEndpointPayload(endpoint, { level: first.level, tag: first.tag, timestamp: first.timestamp, message: text }, { discordUsername: config.discordUsername, discordMessageFormat: "{message}" });
+            const ac = new AbortController();
+            const t = setTimeout(() => ac.abort(), 5000);
+            try {
+              await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: ac.signal });
+            } finally {
+              clearTimeout(t);
+            }
+          },
+        })
+      : null;
+  endpointBatcher?.start();
+
   function formatArg(a: any): string {
     if (typeof a === "string") return a;
     if (a instanceof Error) return a.stack || a.message;
@@ -1032,18 +1054,22 @@ export async function startDaemon() {
 
     const endpoint = config.logEndpoint;
     if (passesEndpoint && endpoint) {
-      const { payload } = buildEndpointPayload(endpoint, { level, tag, timestamp: ts, message: cleanMsg }, { discordUsername: config.discordUsername, discordMessageFormat: config.discordMessageFormat });
+      if (endpointBatcher) {
+        void endpointBatcher.push({ level, tag, timestamp: ts, message: cleanMsg, category });
+      } else {
+        const { payload } = buildEndpointPayload(endpoint, { level, tag, timestamp: ts, message: cleanMsg }, { discordUsername: config.discordUsername, discordMessageFormat: config.discordMessageFormat });
 
-      const epController = new AbortController();
-      const epTimer = setTimeout(() => epController.abort(), 5000);
-      fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal: epController.signal,
-      })
-        .catch(() => {})
-        .finally(() => clearTimeout(epTimer));
+        const epController = new AbortController();
+        const epTimer = setTimeout(() => epController.abort(), 5000);
+        fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal: epController.signal,
+        })
+          .catch(() => {})
+          .finally(() => clearTimeout(epTimer));
+      }
     }
   }
 
@@ -1094,6 +1120,8 @@ export async function startDaemon() {
     } finally {
       process.removeListener("SIGINT", onSignal);
       process.removeListener("SIGTERM", onSignal);
+      endpointBatcher?.stop();
+      await endpointBatcher?.flush().catch(() => {});
       instanceLock?.release();
       await fileQueue;
     }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories, buildEndpointPayload, detectEndpointKind, normalizeVersion, parseVersionOutput, getInstalledVersion, writeDaemonState, readDaemonState, writeLastSeenVersion, readLastSeenVersion, shortCommitHash, readGitHead, writeGitHead, clearGitHead, readLastNotifiedUpdate, writeLastNotifiedUpdate, detectPreferredRuntime } from "./config.ts";
+import { parseEnvText, resolveApiKeyType, detectApiKeyType, buildConfig, validateConfig, writeConfigFileAtomic, formatTimestamp, LineBuffer, parseLogCategories, categoryEnabled, LOG_CATEGORIES, configPathFromCmdline, legacyLogLevelToCategories, buildEndpointPayload, detectEndpointKind, normalizeVersion, parseVersionOutput, getInstalledVersion, writeDaemonState, readDaemonState, writeLastSeenVersion, readLastSeenVersion, shortCommitHash, readGitHead, writeGitHead, clearGitHead, readLastNotifiedUpdate, writeLastNotifiedUpdate, detectPreferredRuntime, EndpointBatcher, formatEndpointBatch, type EndpointLogRecord } from "./config.ts";
 
 const validEnv: Record<string, string> = {
   CDDS_API_KEY: "some_token_value",
@@ -299,6 +299,86 @@ describe("git update markers", () => {
       if (rt.kind === "bun") expect(rt.buildCommand).toEqual(["bun", "run", "build"]);
       if (rt.kind === "node") expect(rt.buildCommand).toEqual(["npm", "run", "build"]);
     }
+  });
+});
+
+describe("endpoint batching", () => {
+  const rec = (message: string, extra: Partial<EndpointLogRecord> = {}): EndpointLogRecord => ({ level: "info", tag: "SYSTEM", timestamp: "2026-12-20 10:00:00", message, ...extra });
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  test("formatEndpointBatch coalesces consecutive duplicates and caps size with a suppressed footer", () => {
+    const text = formatEndpointBatch([rec("a"), rec("a"), rec("a"), rec("b")], 0, 10000);
+    expect(text).toContain("a (×3)");
+    expect(text).toContain("[SYSTEM] b");
+    const capped = formatEndpointBatch([rec("x".repeat(50)), rec("y".repeat(50)), rec("z".repeat(50))], 2, 120);
+    expect(capped.length).toBeLessThanOrEqual(120 + 80);
+    expect(capped).toContain("suppressed (endpoint buffer overflow)");
+  });
+
+  test("batcher flushes once per window with grouped lines", async () => {
+    const sent: string[] = [];
+    const b = new EndpointBatcher({
+      windowMs: 30,
+      send: async (t) => {
+        sent.push(t);
+      },
+    });
+    b.start();
+    await b.push(rec("hello"));
+    await b.push(rec("hello"));
+    await b.push(rec("world"));
+    expect(sent.length).toBe(0);
+    await sleep(70);
+    expect(sent.length).toBe(1);
+    expect(sent[0]).toContain("hello (×2)");
+    expect(sent[0]).toContain("world");
+    b.stop();
+  });
+
+  test("immediate categories flush the pending batch right away", async () => {
+    const sent: string[] = [];
+    const b = new EndpointBatcher({
+      windowMs: 60000,
+      send: async (t) => {
+        sent.push(t);
+      },
+    });
+    b.start();
+    await b.push(rec("normal"));
+    expect(sent.length).toBe(0);
+    await b.push(rec("boom", { level: "error", category: "errors" }));
+    expect(sent.length).toBe(1);
+    expect(sent[0]).toContain("normal");
+    expect(sent[0]).toContain("boom");
+    b.stop();
+  });
+
+  test("full buffer drops newest records and reports them as suppressed", async () => {
+    const sent: string[] = [];
+    const b = new EndpointBatcher({
+      windowMs: 60000,
+      maxRecords: 2,
+      send: async (t) => {
+        sent.push(t);
+      },
+    });
+    await b.push(rec("one"));
+    await b.push(rec("two"));
+    await b.push(rec("three"));
+    await b.push(rec("four"));
+    expect(b.pendingCount).toBe(2);
+    await b.flush();
+    expect(sent[0]).toContain("one");
+    expect(sent[0]).toContain("and 2 more record(s) suppressed");
+    expect(sent[0]).not.toContain("three");
+  });
+
+  test("CDDS_ENDPOINT_BATCH_SECONDS defaults to 60 and is validated", () => {
+    expect(buildConfig({ ...validEnv }).endpointBatchSeconds).toBe(60);
+    expect(buildConfig({ ...validEnv, CDDS_ENDPOINT_BATCH_SECONDS: "0" }).endpointBatchSeconds).toBe(0);
+    expect(() => validateConfig(buildConfig({ ...validEnv, CDDS_ENDPOINT_BATCH_SECONDS: "-5" }))).toThrow("CDDS_ENDPOINT_BATCH_SECONDS");
+    expect(() => validateConfig(buildConfig({ ...validEnv, CDDS_ENDPOINT_BATCH_SECONDS: "9999" }))).toThrow("CDDS_ENDPOINT_BATCH_SECONDS");
+    expect(() => validateConfig(buildConfig({ ...validEnv, CDDS_ENDPOINT_BATCH_SECONDS: "abc" }))).toThrow("CDDS_ENDPOINT_BATCH_SECONDS");
   });
 });
 

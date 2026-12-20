@@ -34,6 +34,7 @@ describe("Cloudflare DDNS Utils", () => {
       logFile: false,
       logFormat: "text",
       logMaxLines: 1000,
+      endpointBatchSeconds: 0,
       dryRun: false,
       checkIntervalMinutes: 5,
     };
@@ -55,6 +56,7 @@ describe("Cloudflare DDNS Utils", () => {
       logFile: false,
       logFormat: "text",
       logMaxLines: 1000,
+      endpointBatchSeconds: 0,
       dryRun: false,
       checkIntervalMinutes: 5,
     };
@@ -75,6 +77,7 @@ describe("Cloudflare DDNS Utils", () => {
       logFile: false,
       logFormat: "text",
       logMaxLines: 1000,
+      endpointBatchSeconds: 0,
       dryRun: false,
       checkIntervalMinutes: 5,
     };
@@ -95,6 +98,7 @@ describe("Cloudflare DDNS Utils", () => {
       logFile: false,
       logFormat: "text",
       logMaxLines: 1000,
+      endpointBatchSeconds: 0,
       dryRun: false,
       checkIntervalMinutes: 5,
     };
@@ -115,6 +119,7 @@ describe("Cloudflare DDNS Utils", () => {
       logFile: false,
       logFormat: "text",
       logMaxLines: 1000,
+      endpointBatchSeconds: 0,
       dryRun: false,
       checkIntervalMinutes: 5,
       ipType: "ipv4",
