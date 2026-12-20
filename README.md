@@ -68,6 +68,8 @@ When you run `cdds`, you will be greeted by an interactive menu with the followi
 8. **Check for updates**
 9. **Exit**
 
+Wizard keyboard shortcuts: `↑`/`↓` navigate, `Enter` or `Space` select/toggle (in log category lists, switched-off categories are dimmed and **Done** is always the first item), `Ctrl+←`/`Ctrl+→` jump between fields (the field being left is saved as if you pressed `Enter`), `Ctrl+R` resets the current field to its default value, `Ctrl+D` clears a text field, `Ctrl+H` reveals/hides masked secrets (API key, endpoint URL), and `Ctrl+S` saves and returns to the main menu immediately.
+
 ### Commands
 
 | Command                       | Description                                                                                         |
