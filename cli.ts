@@ -1236,12 +1236,58 @@ const runSystemdManager = async () => {
 		if (isRunning) statusColor = '\x1b[32m';
 		if (notInstalled || isFailed) statusColor = '\x1b[31m';
 
-		const items = [...(notInstalled ? [{ label: `Install & Start Service (Systemd)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: `Reload (regenerate unit, restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'pause' }] : []), ...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'resume' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
+		const items = [...(notInstalled ? [{ label: `Install & Start Service (Systemd)${disableMsg}`, value: 'install', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: `Reload (regenerate unit, restart with latest config)${disableMsg}`, value: 'reload', disabled: !isConfigValid }] : []), ...(!notInstalled && isRunning ? [{ label: 'Stop Service', value: 'pause' }] : []), ...(!notInstalled && !isRunning ? [{ label: 'Start Service', value: 'resume' }] : []), ...(!notInstalled ? [{ label: 'Uninstall / Remove Service', value: 'remove' }] : []), { label: 'View service file (.service)', value: 'view-unit' }, { label: 'Refresh Status', value: 'refresh' }, { label: 'Go Back', value: 'back' }];
 
 		const action = await selectPrompt(`--- SYSTEMD MANAGER ---\nService: ${SERVICE_NAME}.service\nStatus: ${statusColor}${statusRaw}\x1b[0m`, items);
 
 		if (action === 'back') break;
 		if (action === 'refresh') continue;
+
+		const computeServiceContent = (cfg: CloudflareConfig): string => {
+			const projectPath = getLogDir();
+			const rt = detectRuntime();
+			const scriptPath = getScriptPath();
+			const envPath = getEnvPath();
+			const execStart = [...rt.commandTokens, scriptPath, 'start', '--env', envPath].map(systemdQuote).join(' ');
+			const writeDirs = [projectPath];
+			if (typeof cfg.logFile === 'string') {
+				const logDirPath = dirname(resolve(projectPath, cfg.logFile));
+				if (!writeDirs.includes(logDirPath)) writeDirs.push(logDirPath);
+			}
+			return buildSystemdUnitContent({ serviceName: SERVICE_NAME, projectPath, execStart, envPath, pathEnv: process.env.PATH || '', writeDirs });
+		};
+
+		// Read-only preview: available without root. Shows the installed unit
+		// file when present, otherwise a preview of what would be generated
+		// from the current configuration.
+		if (action === 'view-unit') {
+			const unitPath = `/etc/systemd/system/${SERVICE_NAME}.service`;
+			try {
+				if (existsSync(unitPath)) {
+					console.log(`\x1b[36m\x1b[1m--- ${unitPath} (installed) ---\x1b[0m`);
+					console.log((await fsPromises.readFile(unitPath, 'utf8')).trimEnd());
+				} else {
+					let preview: string | null = null;
+					try {
+						const cfg = await parseEnv();
+						if (cfg) {
+							validateConfig(cfg);
+							preview = computeServiceContent(cfg);
+						}
+					} catch {}
+					if (preview) {
+						console.log(`\x1b[36m\x1b[1m--- ${SERVICE_NAME}.service (not installed — preview of the file that would be generated) ---\x1b[0m`);
+						console.log(preview.trimEnd());
+					} else {
+						console.log('\x1b[33mService is not installed and there is no valid configuration to preview from. Run the configuration wizard first.\x1b[0m');
+					}
+				}
+			} catch (e) {
+				console.log(`\x1b[31mERROR: Failed to read the service file: ${e instanceof Error ? e.message : String(e)}\x1b[0m`);
+			}
+			await pressEnterToReturn();
+			continue;
+		}
 
 		if (!_isRoot) {
 			console.log('\x1b[31mERROR: Root privileges required! Please run CLI with sudo.\x1b[0m');
@@ -1267,19 +1313,6 @@ const runSystemdManager = async () => {
 			// Start also repairs the unit when a valid config is at hand, and
 			// falls back to starting the existing unit unchanged otherwise
 			// (starting must keep working without a local config).
-			const computeServiceContent = (cfg: CloudflareConfig): string => {
-				const projectPath = getLogDir();
-				const rt = detectRuntime();
-				const scriptPath = getScriptPath();
-				const envPath = getEnvPath();
-				const execStart = [...rt.commandTokens, scriptPath, 'start', '--env', envPath].map(systemdQuote).join(' ');
-				const writeDirs = [projectPath];
-				if (typeof cfg.logFile === 'string') {
-					const logDirPath = dirname(resolve(projectPath, cfg.logFile));
-					if (!writeDirs.includes(logDirPath)) writeDirs.push(logDirPath);
-				}
-				return buildSystemdUnitContent({ serviceName: SERVICE_NAME, projectPath, execStart, envPath, pathEnv: process.env.PATH || '', writeDirs });
-			};
 			let serviceContent: string | null = null;
 			if (cfgForInstall) {
 				serviceContent = computeServiceContent(cfgForInstall);
@@ -2838,7 +2871,7 @@ Global options (may be placed before or after the command):
 
 		if (view === 'menu') {
 			const hasEndpoint = !!(existingConfig?.logEndpoint && existingConfig.logEndpoint !== 'false');
-			const menuItems = [{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' }, ...(existingConfig ? [{ label: 'View current configuration', value: 'config-view' }] : []), { label: 'Check configuration', value: 'check' }, { label: 'Logs', value: 'logs' }, ...(hasEndpoint ? [{ label: 'Send test notification', value: 'test-notify' }] : []), { label: 'Manage Daemon (built-in)', value: 'daemon' }, ...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd', disabled: !_isRoot }] : []), ...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []), { label: 'Check for updates', value: 'update' }, { label: 'Exit', value: 'exit' }];
+			const menuItems = [{ label: existingConfig ? 'Edit existing configuration' : 'Run configuration wizard', value: 'env' }, ...(existingConfig ? [{ label: 'View current configuration', value: 'config-view' }] : []), { label: 'Check configuration', value: 'check' }, { label: 'Logs', value: 'logs' }, ...(hasEndpoint ? [{ label: 'Send test notification', value: 'test-notify' }] : []), { label: 'Manage Daemon (built-in)', value: 'daemon' }, ...(systemdAvailable ? [{ label: `Manage Systemd Service${!_isRoot ? ' (requires root)' : ''}`, value: 'systemd' }] : []), ...(isMacOS ? [{ label: `Manage Launchd Service (macOS)${!_isRoot ? ' (requires root)' : ''}`, value: 'launchd', disabled: !_isRoot }] : []), ...(isWindows ? [{ label: `Manage Windows Task Scheduler${!_isAdmin ? ' (requires Administrator)' : ''}`, value: 'taskscheduler', disabled: !_isAdmin }] : []), ...(pm2Available ? [{ label: 'Manage PM2 Service', value: 'pm2' }] : []), { label: 'Check for updates', value: 'update' }, { label: 'Exit', value: 'exit' }];
 
 			let configPathStr = '';
 			const isCustomEnv = !!process.env.CDDS_ENV_PATH;

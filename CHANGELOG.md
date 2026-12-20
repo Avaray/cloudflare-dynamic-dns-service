@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **Systemd manager — view the service file**: The Systemd manager gained a **View service file (.service)** entry that prints the installed unit file (`/etc/systemd/system/cloudflare-dynamic-dns-service.service`) as-is. When the service is not installed, it previews the unit file that would be generated from the current configuration instead. The preview is read-only and works without root; the manager itself can now be opened without root (all modifying actions still require it).
+
+---
+
 ## [1.23.0] - 2026-12-20
 
 ### Added
