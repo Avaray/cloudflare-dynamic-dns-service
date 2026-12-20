@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **Wizard — invalid configuration is still saved**: The wizard now always writes the entered values to the config file. Previously a validation error at save time (e.g. one required field left empty) discarded the whole wizard pass; now the file is saved, a warning names the problem, and only the Install/Run actions are skipped so the user can re-run the wizard and fix the one field without retyping everything.
+
+---
+
 ## [1.22.1] - 2026-12-20
 
 ### Fixed

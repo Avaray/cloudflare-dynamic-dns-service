@@ -1103,14 +1103,16 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		existingVars['CDDS_DEBUG'] = debugMode;
 	}
 
-	// Refuse to write a configuration the daemon would reject (e.g. TTL "abc").
+	// Always persist what the user entered, even when it is not valid yet
+	// (e.g. a required field left empty): losing a full wizard pass over one
+	// missed field is worse than starting later from a fixable file.
+	// Validation runs before the write only to capture the error — it blocks
+	// the Install/Run actions below, never the save itself.
+	let validationError: string | null = null;
 	try {
 		validateConfig(buildConfig(existingVars, false));
 	} catch (e: any) {
-		console.log(`\x1b[31m\nConfiguration is invalid, not saving: ${e.message}\x1b[0m`);
-		console.log(`\x1b[90mFix the value above (re-run the wizard) — your existing configuration file was left unchanged.\x1b[0m`);
-		await pressEnterToReturn();
-		return 'menu';
+		validationError = e.message;
 	}
 
 	let envContent = existingLines.length > 0 ? existingLines.join('\n') + '\n\n' : '';
@@ -1122,6 +1124,13 @@ const runEnvWizard = async (initialConfig: CloudflareConfig | null) => {
 		await fsPromises.mkdir(dirname(envPath), { recursive: true });
 		writeConfigFileAtomic(envPath, envContent);
 		logMessage('Generated .env file via Wizard.');
+
+		if (validationError) {
+			console.log(`\x1b[33m\n⚠ Configuration saved, but it is invalid and the daemon will refuse to start: ${validationError}\x1b[0m`);
+			console.log(`\x1b[90mYour entries were saved to ${envPath} so nothing is lost — re-run the wizard (Edit existing configuration) to fix the value above.\x1b[0m`);
+			await pressEnterToReturn();
+			return 'menu';
+		}
 
 		const action = await selectPrompt('Saved .env successfully! What do you want to do now?', [
 			{ label: 'Install as a service', value: 'install' },
